@@ -37,6 +37,12 @@ const router = createRouter({
       meta: { requiresAuth: true, audience: 'staff' },
     },
     {
+      path: '/delivery-protocols',
+      name: 'deliveryProtocols',
+      component: () => import('../views/DeliveryProtocolsView.vue'),
+      meta: { requiresAuth: true, audience: 'staff' },
+    },
+    {
       path: '/client/jobs',
       name: 'clientJobs',
       component: () => import('../views/ClientPortalView.vue'),

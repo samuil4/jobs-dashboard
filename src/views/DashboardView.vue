@@ -8,9 +8,12 @@ import ConfirmModal from '../components/ConfirmModal.vue'
 import HistoryEditModal from '../components/dashboard/HistoryEditModal.vue'
 import JobCard from '../components/dashboard/JobCard.vue'
 import JobFormModal from '../components/dashboard/JobFormModal.vue'
+import DeliveryProtocolActions from '../components/delivery/DeliveryProtocolActions.vue'
 import { useAuthStore } from '../stores/auth'
 import { useClientsStore } from '../stores/clients'
 import { useJobsStore } from '../stores/jobs'
+import { useDeliveryProtocolsStore } from '../stores/deliveryProtocols'
+import { deliveryProtocolErrorKey } from '../utils/deliveryProtocols'
 import type { Assignee, JobPriority, JobWithHistory, UpdateType } from '../types/job'
 import {
   NO_PO_KEY,
@@ -24,6 +27,8 @@ import {
 const jobsStore = useJobsStore()
 const clientsStore = useClientsStore()
 const authStore = useAuthStore()
+const protocolsStore = useDeliveryProtocolsStore()
+let unsubscribeProtocols: (() => void) | undefined
 const { t } = useI18n()
 
 const { filteredMainListJobs, filteredArchivedJobs, loading, error } = storeToRefs(jobsStore)
@@ -409,7 +414,7 @@ async function handleModalSubmit(payload: {
     showModal.value = false
   } catch (err) {
     console.error(err)
-    alert(t(modalMode.value === 'create' ? 'errors.createJob' : 'errors.updateJob'))
+    alert(t(deliveryProtocolErrorKey(err, modalMode.value === 'create' ? 'errors.createJob' : 'errors.updateJob')))
   } finally {
     modalSubmitting.value = false
   }
@@ -467,7 +472,7 @@ async function confirmDelete() {
     closeDeleteModal()
   } catch (err) {
     console.error(err)
-    alert(t('errors.deleteJob'))
+    alert(t(deliveryProtocolErrorKey(err, 'errors.deleteJob')))
   } finally {
     deleteSubmitting.value = false
   }
@@ -506,7 +511,7 @@ async function handleDelivery(
       callbacks?.onSuccess?.()
     } catch (err) {
       console.error(err)
-      const message = err instanceof Error ? err.message : t('errors.addDelivery')
+      const message = t(deliveryProtocolErrorKey(err, 'errors.addDelivery'))
       if (callbacks?.onError) {
         callbacks.onError(message)
       } else {
@@ -566,7 +571,7 @@ async function handleSaveHistoryEdit(newDelta: number) {
     closeHistoryEditModal()
   } catch (err) {
     console.error(err)
-    alert(t('errors.updateProduction'))
+    alert(t(deliveryProtocolErrorKey(err, 'errors.updateProduction')))
   } finally {
     historyEditSubmitting.value = false
   }
@@ -600,7 +605,7 @@ async function confirmDeleteHistory() {
     closeHistoryDeleteModal()
   } catch (err) {
     console.error(err)
-    alert(t('errors.updateProduction'))
+    alert(t(deliveryProtocolErrorKey(err, 'errors.updateProduction')))
   } finally {
     historyDeleteSubmitting.value = false
   }
@@ -690,10 +695,12 @@ function clientLineLabel(job: JobWithHistory, groupKey: string) {
 
 onMounted(async () => {
   window.addEventListener('keydown', onJobDetailKeydown)
-  await Promise.all([jobsStore.fetchJobs(), clientsStore.fetchClients()])
+  unsubscribeProtocols = protocolsStore.subscribe()
+  await Promise.all([jobsStore.fetchJobs(), clientsStore.fetchClients(), protocolsStore.fetchDrafts()])
 })
 
 onUnmounted(() => {
+  unsubscribeProtocols?.()
   window.removeEventListener('keydown', onJobDetailKeydown)
 })
 </script>
@@ -728,6 +735,7 @@ onUnmounted(() => {
                   t('jobs.clientGroupSummary', { name: group.label, count: group.jobs.length })
                 }}</span>
                 <span class="client-group-actions" @click.stop>
+                  <DeliveryProtocolActions v-if="group.key !== UNASSIGNED_KEY" :client-id="group.key" :client-name="group.label" />
                   <button
                     type="button"
                     class="btn-client-move"
@@ -811,6 +819,7 @@ onUnmounted(() => {
               t('jobs.clientGroupSummary', { name: group.label, count: group.jobs.length })
             }}</span>
             <span class="client-group-actions" @click.stop>
+              <DeliveryProtocolActions v-if="group.key !== UNASSIGNED_KEY" :client-id="group.key" :client-name="group.label" />
               <button
                 type="button"
                 class="btn-client-move"
@@ -1144,6 +1153,7 @@ onUnmounted(() => {
   font-size: 13px;
   color: #374151;
   user-select: none;
+  flex-wrap: wrap;
   border-bottom: 1px solid #f3f4f6;
 }
 
@@ -1161,6 +1171,9 @@ onUnmounted(() => {
   display: inline-flex;
   gap: 2px;
   flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  max-width: 100%;
 }
 
 .btn-client-move {

@@ -36,9 +36,11 @@ const showFooter = computed(
 const isDashboard = computed(() => route.name === 'dashboard')
 const isClientsPage = computed(() => route.name === 'clients')
 const isStatisticsPage = computed(() => route.name === 'statistics')
+const isProtocolsPage = computed(() => route.name === 'deliveryProtocols')
 const pageTitle = computed(() => {
   if (isClientsPage.value) return t('clients.heading')
   if (isStatisticsPage.value) return t('statistics.heading')
+  if (isProtocolsPage.value) return t('protocols.heading')
   return t('navigation.dashboard')
 })
 const footerPushMode = computed(() => (isClientRoute.value ? 'client' : 'auth'))
@@ -65,7 +67,7 @@ function handleAddClient() {
   menuOpen.value = false
 }
 
-function navigateTo(name: 'dashboard' | 'clients' | 'statistics') {
+function navigateTo(name: 'dashboard' | 'clients' | 'statistics' | 'deliveryProtocols') {
   menuOpen.value = false
   router.push({ name })
 }
@@ -171,6 +173,15 @@ watch(
               @click="handleAddJob"
             >
               {{ t('jobs.addJob') }}
+            </button>
+            <button
+              v-if="!isProtocolsPage"
+              class="menu-item"
+              type="button"
+              role="menuitem"
+              @click="navigateTo('deliveryProtocols')"
+            >
+              {{ t('protocols.heading') }}
             </button>
             <button
               v-if="isClientsPage"

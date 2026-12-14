@@ -19,6 +19,10 @@ async function invokeClientAdmin(body: Record<string, unknown>): Promise<ClientR
   const { data, error } = await supabase.functions.invoke('manage-client-users', { body })
 
   if (error) {
+    if ('context' in error && error.context instanceof Response) {
+      const body = await error.context.json().catch(() => null) as ClientResponse | null
+      if (body?.error) return { error: body.error }
+    }
     return { error: error.message }
   }
 

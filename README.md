@@ -11,6 +11,7 @@ Manufacturing jobs dashboard built with Vue 3 + Vite. Tracks production targets,
 - Client portal with separate login, client-only routing, and client-only job visibility: jobs table with status color accent (active blue, completed green, archived gray), columns **Requested / Produced / Delivered / Ready for pickup** (produced minus delivered), PO before the job name when present, invoice after the status badge when set, progress under the name, fixed ordering (in-progress jobs first by priority, then completed, then archived; ties by `created_at` newest first), and search by job name, PO, or invoice.
 - Header actions grouped into a dropdown menu, including navigation to the clients and statistics pages.
 - Incremental production updates with confirmation when exceeding the remaining quantity.
+- Staff delivery protocols: Deliver adds recorded quantities to one open protocol per client; preview, issue and automatically download a Cyrillic PDF, and browse/search protocol history grouped by client. Company details and logo can be configured later.
 - Automatic completion state when produced equals required.
 - History timeline for every job update.
 - Filter/search by status, archived state or keyword.
@@ -366,6 +367,41 @@ The staff-only **Statistics** page at `/statistics` reports delivered parts usin
 
 The page reads a rolling 25-month window (one extra month supplies the baseline for the oldest visible month), paginating `job_updates` in 1000-row pages to avoid the PostgREST row cap. Applying `supabase/migrations/0012_delivery_stats_index.sql` adds a partial index that keeps these date-range scans fast; it is optional but recommended for larger datasets.
 
+### Delivery protocols
+
+Apply `supabase/migrations/0013_delivery_protocols.sql` and `0014_delivery_protocol_fixes.sql` in that order, then deploy:
+
+```bash
+supabase functions deploy delivery-protocol-pdf
+supabase functions deploy manage-client-users
+```
+
+The PDF function uses the standard `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` function environment variables. `supabase/config.toml` bundles the licensed DejaVu Sans font; keep the `assets` directory when deploying. The PDF generator follows the [PDF-LIB custom font API](https://pdf-lib.js.org/docs/api/classes/pdfdocument#embedfont) and [Supabase static file bundling configuration](https://supabase.com/docs/guides/local-development/cli/config#functions.function_name.static_files).
+
+Release order is **database migrations → Edge Functions → frontend**. The frontend requires the new RPCs; it must not be released before the database. For an existing installation with `0013` already applied, apply only the new `0014` migration. It removes abandoned empty drafts and fixes the guards without recreating the protocol tables. Do not rerun `0013`.
+
+Before releasing the frontend, verify one issue/download in staging using the deployed function: check Cyrillic, the final table row and signatures, then retry downloading the same number from history. This verifies the actual function bundle and private Storage access; local tests alone do not prove a successful Supabase deployment. A missing or corrupt packaged font now fails before a draft is frozen or numbered.
+
+- **Deliver** still records the delivery immediately and updates statistics. It now requires an assigned client. The event, delivered total, and protocol item are committed together. Existing delivery history is not automatically backfilled.
+- Client group headers (including the archived drawer) and the clients page offer **Preview protocol** and **Issue protocol**. The preview includes every event in the client's draft, independently of dashboard filters, grouped into job/PO rows. Staff can edit the date and preparer's name in Preview. Direct Issue intentionally issues with one click, using those edits if present, otherwise today's Europe/Sofia date and the logged-in staff name.
+- **Issue protocol** freezes the contents and assigns a unique `PPP-########` number, then generates and stores an A4 PDF in the private `delivery-protocols` bucket and automatically downloads it. Issuing does not change delivery totals. Further deliveries start the next draft.
+- If generation is interrupted, the frozen document appears as **PDF pending** at `/delivery-protocols`. **Retry PDF** finishes the same document without consuming another number. Concurrent uploads never replace a stored PDF. Issued documents always download the original file.
+- History is staff-only, grouped by client, searchable by client/number/PO/job, and supports client/date filters, pagination and realtime updates. Refreshes keep the last successful table visible. Clients and anonymous share-link visitors cannot access protocol data or files.
+- Editing/deleting a delivery in a draft updates its totals and items in one transaction. Deleting its last item also removes the empty draft, releasing the client for deletion if no other protocols remain. Frozen/issued deliveries cannot be edited or deleted. Production cannot be reduced below delivered quantities. Existing quantity discrepancies do not block notes or archiving. Jobs referenced by protocols cannot be deleted or reassigned; archive them instead. Clients referenced by nonempty/frozen protocols cannot be deleted, including through their Auth account.
+
+Company data is intentionally blank initially; PDFs leave a supplier line for completion. To configure branding later, update the singleton `public.company_settings` row (`id = true`): `company_name`, `registration_number`, `vat_number`, `address`, `contact`. Upload a PNG/JPEG to the private `delivery-protocol-assets` bucket and put its object path in `logo_path`. Use a new object path for each logo revision. Each issue snapshots the current settings; changes apply to future documents.
+
+Missing, unsupported or corrupt logos are logged and omitted so the document can still be issued. PDFs are intentionally always in Bulgarian, independently of the interface language. Company settings/upload UI remains deferred.
+
+Run the protocol checks with:
+
+```bash
+npm run test:protocols
+npm run build
+```
+
+Install Poppler (`poppler-utils` on Debian/Ubuntu) before running these tests. `pdftotext` is required; missing tooling fails explicitly instead of silently omitting content assertions. The tests execute the real migrations against an isolated PGlite Postgres database, validate PDF text and geometry (including 100+ positions and long client headers), exercise the request handler with invalid assets/concurrent requests, and test the Vue stores/components with Vitest. They do not connect to a live Supabase project. PGlite uses a single connection, so its SQL tests do not replace multi-connection locking verification in staging.
+
 ## Environment Variables
 
 Create a `.env.local` file in the project root:
@@ -407,6 +443,7 @@ If the code is already pulled locally, the remaining setup to make the new clien
 8. Create at least one staff account in Supabase Auth.
 9. Sign in as staff and create client accounts from the new clients page instead of creating them manually in the Supabase Auth dashboard.
 10. Optionally apply `supabase/migrations/0012_delivery_stats_index.sql` to speed up the statistics page.
+11. Apply `supabase/migrations/0013_delivery_protocols.sql` and `0014_delivery_protocol_fixes.sql`, then deploy `delivery-protocol-pdf` and the updated `manage-client-users` before releasing the protocol frontend. If `0013` is already applied, apply only `0014`.
 
 Recommended manual verification after setup:
 

@@ -1,0 +1,8 @@
+project_id = "jobs-dashboard"
+
+[functions.delivery-protocol-pdf]
+verify_jwt = true
+static_files = ["./functions/delivery-protocol-pdf/assets/*"]
+
+[functions.manage-client-users]
+verify_jwt = true
