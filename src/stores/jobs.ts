@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs'
 import { formatISO } from 'date-fns'
 
 import { supabase } from '../lib/supabase'
+import { useDeliveryProtocolsStore } from './deliveryProtocols'
 import type {
   Assignee,
   JobPriority,
@@ -32,6 +33,14 @@ type SelectedJobResponse = Omit<JobRecord, 'client'> & {
 type NormalizedSelectedJobRow = JobRecord & {
   job_updates: JobUpdateRecord[] | null
 }
+type DeliveryRequest = {
+  requestId: string
+  jobId: string
+  jobName: string
+  delta: number
+  updatedBy: string | null
+  requestedAt: number
+}
 
 export const useJobsStore = defineStore('jobs', () => {
   const jobs = ref<JobWithHistory[]>([])
@@ -40,6 +49,9 @@ export const useJobsStore = defineStore('jobs', () => {
   let fetchJobsInFlight = 0
   const error = ref<string | null>(null)
   const searchTerm = ref('')
+  const deliveryRequests = ref(new Map<string, DeliveryRequest>())
+  const unconfirmedDeliveries = computed(() => [...deliveryRequests.value.values()])
+  const deliveryRetries = new Map<string, Promise<void>>()
   const statusFilter = ref<StatusFilter>('all')
   const invoiceFilter = ref<InvoiceFilter>('all')
   const LS_SHOW_ARCHIVED_KEY = 'jobs:showArchived'
@@ -102,7 +114,6 @@ export const useJobsStore = defineStore('jobs', () => {
   }
 
   async function createJob(payload: NewJobPayload) {
-    error.value = null
     const now = formatISO(new Date())
     // Share passwords are hashed with bcrypt ($2b$) via bcryptjs; backend verifies via extensions.crypt
     const sharePasswordHash =
@@ -145,7 +156,6 @@ export const useJobsStore = defineStore('jobs', () => {
       .single()
 
     if (insertError) {
-      error.value = insertError.message
       throw insertError
     }
 
@@ -154,7 +164,6 @@ export const useJobsStore = defineStore('jobs', () => {
   }
 
   async function updateJob(id: string, payload: UpdateJobPayload) {
-    error.value = null
     const job = jobs.value.find((j) => j.id === id)
     if (!job) return
 
@@ -218,7 +227,6 @@ export const useJobsStore = defineStore('jobs', () => {
       .single()
 
     if (updateError) {
-      error.value = updateError.message
       throw updateError
     }
 
@@ -227,7 +235,6 @@ export const useJobsStore = defineStore('jobs', () => {
   }
 
   async function archiveJob(id: string, archivedValue: boolean) {
-    error.value = null
     const job = jobs.value.find((j) => j.id === id)
     if (!job) {
       throw new Error('Job not found in the current list. Try refreshing the page.')
@@ -240,24 +247,11 @@ export const useJobsStore = defineStore('jobs', () => {
         : ('active' as const)
     const updatedAt = formatISO(new Date())
 
-    try {
-      const { error: updateError } = await supabase
-        .from('jobs')
-        .update({
-          archived: archivedValue,
-          status,
-          updated_at: updatedAt,
-        })
-        .eq('id', id)
-
-      if (updateError) {
-        error.value = updateError.message
-        throw updateError
-      }
-    } catch (e) {
-      error.value = e instanceof Error ? e.message : 'Failed to archive job'
-      throw e
-    }
+    const { error: updateError } = await supabase
+      .from('jobs')
+      .update({ archived: archivedValue, status, updated_at: updatedAt })
+      .eq('id', id)
+    if (updateError) throw updateError
 
     jobs.value = jobs.value.map((item) =>
       item.id === id
@@ -272,11 +266,9 @@ export const useJobsStore = defineStore('jobs', () => {
   }
 
   async function deleteJob(id: string) {
-    error.value = null
     const { error: deleteError } = await supabase.from('jobs').delete().eq('id', id)
 
     if (deleteError) {
-      error.value = deleteError.message
       throw deleteError
     }
 
@@ -284,7 +276,6 @@ export const useJobsStore = defineStore('jobs', () => {
   }
 
   async function addProduction(id: string, delta: number, updatedBy?: string | null) {
-    error.value = null
     const job = jobs.value.find((j) => j.id === id)
     if (!job) return
 
@@ -316,7 +307,6 @@ export const useJobsStore = defineStore('jobs', () => {
     })
 
     if (rpcError) {
-      error.value = rpcError.message
       throw rpcError
     }
 
@@ -459,298 +449,43 @@ export const useJobsStore = defineStore('jobs', () => {
     })
   }
 
-  function recalculateJobProduction(
-    historyEntries: JobUpdateRecord[],
-    job: JobRecord
-  ): {
-    parts_produced: number
-    parts_overproduced: number
-    status: 'active' | 'completed' | 'archived'
-  } {
-    // Sum deltas from production entries only (exclude delivery and failed_production)
-    const totalProduced = historyEntries
-      .filter((e) => e.update_type === 'production')
-      .reduce((sum, entry) => sum + entry.delta, 0)
+  async function refreshJob(jobId: string) {
+    const { data, error: fetchError } = await supabase.from('jobs')
+      .select(JOB_SELECT_FIELDS).eq('id', jobId).single()
+    if (fetchError) throw fetchError
+    const { job_updates, ...rest } = parseSelectedJobRow(data)
+    jobs.value = jobs.value.map((job) => job.id === jobId ? withHistory(rest, job_updates) : job)
+  }
 
-    // Calculate parts_produced (capped at parts_needed)
-    // This represents the requested parts that have been produced
-    const newPartsProduced = Math.min(totalProduced, job.parts_needed)
+  async function refreshHistory(jobId: string) {
+    const [job, drafts] = await Promise.allSettled([
+      refreshJob(jobId),
+      useDeliveryProtocolsStore().fetchDrafts(),
+    ])
+    return job.status === 'fulfilled' && drafts.status === 'fulfilled' && drafts.value
+  }
 
-    // Calculate parts_overproduced (excess beyond parts_needed)
-    // This represents extra parts produced beyond what was requested
-    const newPartsOverproduced = Math.max(0, totalProduced - job.parts_needed)
-
-    // Determine status based on production vs needed
-    // If job is archived, preserve archived status
-    // If parts_produced >= parts_needed, job is completed
-    // Otherwise, job is active
-    const newStatus = job.archived
-      ? ('archived' as const)
-      : newPartsProduced >= job.parts_needed
-        ? ('completed' as const)
-        : ('active' as const)
-
-    return {
-      parts_produced: newPartsProduced,
-      parts_overproduced: newPartsOverproduced,
-      status: newStatus,
+  async function mutateHistory(jobId: string, historyId: string, action: 'update' | 'delete', delta?: number) {
+    const { error: rpcError } = await supabase.rpc('mutate_job_history', {
+      p_job_id: jobId, p_history_id: historyId, p_action: action, p_delta: delta ?? null,
+    })
+    if (rpcError) {
+      throw rpcError
     }
-  }
-
-  function recalculateJobDelivered(historyEntries: JobUpdateRecord[]): number {
-    return historyEntries
-      .filter((e) => e.update_type === 'delivery')
-      .reduce((sum, entry) => sum + entry.delta, 0)
-  }
-
-  function recalculateJobFailed(historyEntries: JobUpdateRecord[]): number {
-    return historyEntries
-      .filter((e) => e.update_type === 'failed_production')
-      .reduce((sum, entry) => sum + entry.delta, 0)
   }
 
   async function deleteHistoryItem(jobId: string, historyId: string) {
-    error.value = null
-    const job = jobs.value.find((j) => j.id === jobId)
-    if (!job) {
-      throw new Error('Job not found')
-    }
-
-    const { data: persistedEntry, error: fetchEntryError } = await supabase
-      .from('job_updates')
-      .select('update_type, job_id')
-      .eq('id', historyId)
-      .single()
-
-    if (fetchEntryError || !persistedEntry) {
-      error.value = fetchEntryError?.message ?? 'History entry not found'
-      throw fetchEntryError ?? new Error('History entry not found')
-    }
-
-    if (persistedEntry.job_id !== jobId) {
-      error.value = 'History entry does not belong to this job'
-      throw new Error('History entry does not belong to this job')
-    }
-
-    const isDelivery = persistedEntry.update_type === 'delivery'
-    const isFailedProduction = persistedEntry.update_type === 'failed_production'
-
-    // Delete the history entry from database
-    const { error: deleteError } = await supabase.from('job_updates').delete().eq('id', historyId)
-
-    if (deleteError) {
-      error.value = deleteError.message
-      throw deleteError
-    }
-
-    // Fetch all remaining history entries for the job
-    const { data: remainingHistory, error: fetchError } = await supabase
-      .from('job_updates')
-      .select('*')
-      .eq('job_id', jobId)
-      .order('created_at', { ascending: false })
-
-    if (fetchError) {
-      error.value = fetchError.message
-      throw fetchError
-    }
-
-    const historyEntries = (remainingHistory ?? []) as JobUpdateRecord[]
-    const now = formatISO(new Date())
-
-    if (isDelivery) {
-      const newDelivered = recalculateJobDelivered(historyEntries)
-      const { data: updatedJob, error: updateError } = await supabase
-        .from('jobs')
-        .update({ delivered: newDelivered, updated_at: now })
-        .eq('id', jobId)
-        .select(JOB_SELECT_FIELDS)
-        .single()
-
-      if (updateError) {
-        error.value = updateError.message
-        throw updateError
-      }
-
-      const { job_updates, ...rest } = parseSelectedJobRow(updatedJob)
-      jobs.value = jobs.value.map((item) =>
-        item.id === jobId ? withHistory(rest, job_updates) : item
-      )
-    } else if (isFailedProduction) {
-      const newPartsFailed = recalculateJobFailed(historyEntries)
-      const { data: updatedJob, error: updateError } = await supabase
-        .from('jobs')
-        .update({ parts_failed: newPartsFailed, updated_at: now })
-        .eq('id', jobId)
-        .select(JOB_SELECT_FIELDS)
-        .single()
-
-      if (updateError) {
-        error.value = updateError.message
-        throw updateError
-      }
-
-      const { job_updates, ...rest } = parseSelectedJobRow(updatedJob)
-      jobs.value = jobs.value.map((item) =>
-        item.id === jobId ? withHistory(rest, job_updates) : item
-      )
-    } else {
-      const recalculated = recalculateJobProduction(historyEntries, job)
-      const totalProduced =
-        recalculated.parts_produced + recalculated.parts_overproduced
-      const clampedDelivered = Math.min(job.delivered ?? 0, totalProduced)
-      const { data: updatedJob, error: updateError } = await supabase
-        .from('jobs')
-        .update({
-          parts_produced: recalculated.parts_produced,
-          parts_overproduced: recalculated.parts_overproduced,
-          delivered: clampedDelivered,
-          status: recalculated.status,
-          updated_at: now,
-        })
-        .eq('id', jobId)
-        .select(JOB_SELECT_FIELDS)
-        .single()
-
-      if (updateError) {
-        error.value = updateError.message
-        throw updateError
-      }
-
-      const { job_updates, ...rest } = parseSelectedJobRow(updatedJob)
-      jobs.value = jobs.value.map((item) =>
-        item.id === jobId ? withHistory(rest, job_updates) : item
-      )
-    }
+    await mutateHistory(jobId, historyId, 'delete')
   }
 
   async function updateHistoryItem(jobId: string, historyId: string, newDelta: number) {
-    error.value = null
-
-    if (newDelta <= 0) {
-      throw new Error('Delta must be positive')
-    }
-
-    const job = jobs.value.find((j) => j.id === jobId)
-    if (!job) {
-      throw new Error('Job not found')
-    }
-
-    const { data: persistedEntry, error: fetchEntryError } = await supabase
-      .from('job_updates')
-      .select('update_type, job_id')
-      .eq('id', historyId)
-      .single()
-
-    if (fetchEntryError || !persistedEntry) {
-      error.value = fetchEntryError?.message ?? 'History entry not found'
-      throw fetchEntryError ?? new Error('History entry not found')
-    }
-
-    if (persistedEntry.job_id !== jobId) {
-      error.value = 'History entry does not belong to this job'
-      throw new Error('History entry does not belong to this job')
-    }
-
-    const isDelivery = persistedEntry.update_type === 'delivery'
-    const isFailedProduction = persistedEntry.update_type === 'failed_production'
-
-    // Update the history entry in database
-    const { error: updateError } = await supabase
-      .from('job_updates')
-      .update({ delta: newDelta })
-      .eq('id', historyId)
-
-    if (updateError) {
-      error.value = updateError.message
-      throw updateError
-    }
-
-    // Fetch all history entries for the job (including updated one)
-    const { data: allHistory, error: fetchError } = await supabase
-      .from('job_updates')
-      .select('*')
-      .eq('job_id', jobId)
-      .order('created_at', { ascending: false })
-
-    if (fetchError) {
-      error.value = fetchError.message
-      throw fetchError
-    }
-
-    const historyEntries = (allHistory ?? []) as JobUpdateRecord[]
-    const now = formatISO(new Date())
-
-    if (isDelivery) {
-      const newDelivered = recalculateJobDelivered(historyEntries)
-      const { data: updatedJob, error: jobUpdateError } = await supabase
-        .from('jobs')
-        .update({ delivered: newDelivered, updated_at: now })
-        .eq('id', jobId)
-        .select(JOB_SELECT_FIELDS)
-        .single()
-
-      if (jobUpdateError) {
-        error.value = jobUpdateError.message
-        throw jobUpdateError
-      }
-
-      const { job_updates, ...rest } = parseSelectedJobRow(updatedJob)
-      jobs.value = jobs.value.map((item) =>
-        item.id === jobId ? withHistory(rest, job_updates) : item
-      )
-    } else if (isFailedProduction) {
-      const newPartsFailed = recalculateJobFailed(historyEntries)
-      const { data: updatedJob, error: jobUpdateError } = await supabase
-        .from('jobs')
-        .update({ parts_failed: newPartsFailed, updated_at: now })
-        .eq('id', jobId)
-        .select(JOB_SELECT_FIELDS)
-        .single()
-
-      if (jobUpdateError) {
-        error.value = jobUpdateError.message
-        throw jobUpdateError
-      }
-
-      const { job_updates, ...rest } = parseSelectedJobRow(updatedJob)
-      jobs.value = jobs.value.map((item) =>
-        item.id === jobId ? withHistory(rest, job_updates) : item
-      )
-    } else {
-      const recalculated = recalculateJobProduction(historyEntries, job)
-      const totalProduced =
-        recalculated.parts_produced + recalculated.parts_overproduced
-      const clampedDelivered = Math.min(job.delivered ?? 0, totalProduced)
-      const { data: updatedJob, error: jobUpdateError } = await supabase
-        .from('jobs')
-        .update({
-          parts_produced: recalculated.parts_produced,
-          parts_overproduced: recalculated.parts_overproduced,
-          delivered: clampedDelivered,
-          status: recalculated.status,
-          updated_at: now,
-        })
-        .eq('id', jobId)
-        .select(JOB_SELECT_FIELDS)
-        .single()
-
-      if (jobUpdateError) {
-        error.value = jobUpdateError.message
-        throw jobUpdateError
-      }
-
-      const { job_updates, ...rest } = parseSelectedJobRow(updatedJob)
-      jobs.value = jobs.value.map((item) =>
-        item.id === jobId ? withHistory(rest, job_updates) : item
-      )
-    }
+    if (!Number.isSafeInteger(newDelta) || newDelta <= 0) throw new Error('invalid_delivery_quantity')
+    await mutateHistory(jobId, historyId, 'update', newDelta)
   }
 
   const NOTES_MAX_LENGTH = 2000
 
   async function updateJobNotes(id: string, notes: string | null) {
-    error.value = null
     const job = jobs.value.find((j) => j.id === id)
     if (!job) {
       throw new Error('Job not found')
@@ -768,7 +503,6 @@ export const useJobsStore = defineStore('jobs', () => {
       .single()
 
     if (updateError) {
-      error.value = updateError.message
       throw updateError
     }
 
@@ -808,49 +542,68 @@ export const useJobsStore = defineStore('jobs', () => {
   }
 
   async function addDelivery(id: string, delta: number, updatedBy?: string | null) {
-    error.value = null
     const job = jobs.value.find((j) => j.id === id)
-    if (!job) {
-      throw new Error('Job not found')
-    }
-    if (delta <= 0) {
-      throw new Error('Delta must be positive')
-    }
-    const totalProduced = job.parts_produced + (job.parts_overproduced ?? 0)
-    const currentDelivered = job.delivered ?? 0
-    const newDelivered = currentDelivered + delta
-    if (newDelivered > totalProduced) {
-      throw new Error('Delivered cannot exceed total parts produced')
-    }
-    const now = formatISO(new Date())
-
-    const { data: rpcData, error: rpcError } = await supabase.rpc('add_delivery', {
-      p_job_id: id,
-      p_delta: delta,
-      p_updated_by: updatedBy ?? null,
-      p_created_at: now,
-    })
-
-    if (rpcError) {
-      error.value = rpcError.message
-      throw rpcError
-    }
-
-    const newHistoryRecord = parseJobUpdateRecord(rpcData)
-
-    jobs.value = jobs.value.map((item) => {
-      if (item.id !== id) return item
-      return {
-        ...item,
-        delivered: newDelivered,
-        updated_at: now,
-        job_updates: [newHistoryRecord, ...item.job_updates],
-      }
+    if (!job) throw new Error('job_not_found')
+    if (!job.client_id) throw new Error('delivery_client_required')
+    if (!Number.isSafeInteger(delta) || delta <= 0) throw new Error('invalid_delivery_quantity')
+    await submitDelivery({
+      requestId: crypto.randomUUID(),
+      jobId: id,
+      jobName: job.name,
+      delta,
+      updatedBy: updatedBy ?? null,
+      requestedAt: Date.now(),
     })
   }
 
+  function retainUnconfirmedDelivery(request: DeliveryRequest, cause: unknown): never {
+    deliveryRequests.value.set(request.requestId, request)
+    throw Object.assign(new Error('delivery_result_unknown'), { cause })
+  }
+
+  async function submitDelivery(request: DeliveryRequest) {
+    const { data, error: rpcError, status } = await Promise.resolve(
+      supabase.rpc('add_delivery', {
+        p_job_id: request.jobId,
+        p_delta: request.delta,
+        p_updated_by: request.updatedBy,
+        p_request_id: request.requestId,
+      }),
+    ).catch((error: unknown) => retainUnconfirmedDelivery(request, error))
+    if (rpcError) {
+      if (!rpcError.code || status === 0 || status === 408 || status >= 500) {
+        retainUnconfirmedDelivery(request, rpcError)
+      }
+      // A transport or auth failure does not resolve an earlier attempt.
+      // The RPC's business rejections come from the database under its job lock.
+      if (rpcError.code === 'P0001' && rpcError.message !== 'staff_only') {
+        deliveryRequests.value.delete(request.requestId)
+      }
+      throw rpcError
+    }
+    const deleted = data?.deleted === true
+    try {
+      if (!deleted) mergeJobUpdate(request.jobId, parseJobUpdateRecord(data))
+    } catch (error) {
+      retainUnconfirmedDelivery(request, error)
+    }
+    deliveryRequests.value.delete(request.requestId)
+    if (deleted) await refreshHistory(request.jobId)
+    else await useDeliveryProtocolsStore().fetchDrafts()
+  }
+
+  async function retryDelivery(requestId: string, updatedBy?: string | null) {
+    const request = deliveryRequests.value.get(requestId)
+    if (!request || request.updatedBy !== (updatedBy ?? null)) return
+    const inFlight = deliveryRetries.get(requestId)
+    if (inFlight) return inFlight
+
+    const retry = submitDelivery(request).finally(() => deliveryRetries.delete(requestId))
+    deliveryRetries.set(requestId, retry)
+    return retry
+  }
+
   async function addFailedProduction(id: string, delta: number, updatedBy?: string | null) {
-    error.value = null
     const job = jobs.value.find((j) => j.id === id)
     if (!job) {
       throw new Error('Job not found')
@@ -868,7 +621,6 @@ export const useJobsStore = defineStore('jobs', () => {
     })
 
     if (rpcError) {
-      error.value = rpcError.message
       throw rpcError
     }
 
@@ -905,8 +657,11 @@ export const useJobsStore = defineStore('jobs', () => {
     addProduction,
     deleteHistoryItem,
     updateHistoryItem,
+    refreshHistory,
     updateJobNotes,
     addDelivery,
+    unconfirmedDeliveries,
+    retryDelivery,
     addFailedProduction,
     mergeJobUpdate,
     setSearch,

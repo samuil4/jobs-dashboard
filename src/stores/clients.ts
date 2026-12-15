@@ -107,7 +107,6 @@ export const useClientsStore = defineStore('clients', () => {
     error.value = null
     const result = await deleteClientAccount(id)
     if (result.error) {
-      error.value = result.error
       throw new Error(result.error)
     }
     clients.value = clients.value.filter((client) => client.id !== id)

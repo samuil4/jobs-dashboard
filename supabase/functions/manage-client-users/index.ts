@@ -236,6 +236,15 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: 'Client not found' }, 404)
     }
 
+    const { count: protocolCount, error: protocolsError } = await admin
+      .from('delivery_protocols').select('id', { count: 'exact', head: true }).eq('client_id', clientId)
+    // This function can be deployed before the protocol schema. Only a missing
+    // relation is compatible with the legacy flow; other failures remain errors.
+    if (protocolsError && !['42P01', 'PGRST205'].includes(protocolsError.code)) {
+      return jsonResponse({ error: protocolsError.message }, 400)
+    }
+    if (protocolCount) return jsonResponse({ error: 'protocol_client_locked' }, 409)
+
     const { error: deleteUserError } = await admin.auth.admin.deleteUser(existingClient.auth_user_id)
     if (deleteUserError) {
       console.error('Failed to delete auth user', deleteUserError)

@@ -1,4 +1,65 @@
 export default {
+  protocols: {
+    heading: 'Delivery protocols',
+    preview: 'Preview protocol',
+    issue: 'Issue protocol',
+    issueFor: 'Issue protocol for {client}',
+    generating: 'Generating…',
+    openProtocol: 'Open protocol',
+    date: 'Document date',
+    preparedBy: 'Prepared by',
+    pendingHint:
+      'The contents are frozen. Use Retry PDF to finish generating the same document number.',
+    pending: 'PDF pending',
+    jobName: 'Job name',
+    quantity: 'Quantity, pcs',
+    total: 'Total parts',
+    empty: 'No deliveries in the open protocol. Record a delivery from this client’s jobs.',
+    receivedBy: 'Received by',
+    clientHistory: 'Client history',
+    retry: 'Try again',
+    retryPdf: 'Retry PDF',
+    download: 'Download PDF',
+    historyHint: 'Issued protocols and documents awaiting PDF generation, grouped by client.',
+    refresh: 'Refresh',
+    client: 'Client',
+    allClients: 'All clients',
+    search: 'Search',
+    searchPlaceholder: 'Client, number, PO or job',
+    fromDate: 'From date',
+    toDate: 'To date',
+    historyEmpty: 'No protocols match these filters.',
+    number: 'Number',
+    positions: 'Items',
+    actions: 'Actions',
+    pagination: 'History pages',
+    previous: 'Previous',
+    next: 'Next',
+    page: 'Page {page} of {pages}',
+    protocolCount: '{count} protocol | {count} protocols',
+    errors: {
+      deliveryResultUnknown:
+        'Delivery confirmation was not received. Use “Try again” under “Unconfirmed deliveries”.',
+      generic: 'Unable to load delivery protocols. Please try again.',
+      clientRequired: 'Assign a client to the job before recording a delivery.',
+      deliveryLocked:
+        'This delivery belongs to an issued or frozen protocol and cannot be changed.',
+      jobLocked:
+        'This job has deliveries in protocols. Its client cannot be changed and it cannot be deleted. You can archive it.',
+      clientLocked: 'This client has delivery protocols and cannot be deleted.',
+      productionBelowDelivered: 'Produced parts cannot be less than parts already delivered.',
+      exceedsProduced: 'The delivery exceeds available produced parts.',
+      invalidQuantity: 'Enter a positive whole number of parts.',
+      detailsRequired: 'Enter a document date and the preparer’s name.',
+      empty: 'An empty protocol cannot be issued.',
+      notFound: 'Protocol not found. Refresh the list.',
+      pdfUnavailable: 'The stored PDF is unavailable. Please try again.',
+      pdfFailed: 'Unable to download the PDF. Retry from the preview or protocol history.',
+      staffOnly: 'Only staff can access delivery protocols.',
+      setupRequired: 'Delivery protocols have not been enabled in the database yet.',
+      dateRange: 'The start date must be before the end date.',
+    },
+  },
   common: {
     loading: 'Loading',
     cancel: 'Cancel',
@@ -30,8 +91,7 @@ export default {
     install: 'Install app',
     installing: 'Installing…',
     updateAvailableTitle: 'Update available',
-    updateAvailableMessage:
-      'A newer deployment is ready. Current: {current}. New: {next}.',
+    updateAvailableMessage: 'A newer deployment is ready. Current: {current}. New: {next}.',
     updateNow: 'Refresh app',
   },
   webPush: {
@@ -128,6 +188,8 @@ export default {
     addFailedProduction: 'Add failed production',
     failedProductionModalTitle: 'Add failed production',
     deliveryModalTitle: 'Add delivery',
+    unconfirmedDeliveries: 'Unconfirmed deliveries',
+    unconfirmedDelivery: '{job} · {count} pcs',
     shareLinkCopied: 'Link copied',
     copyShareLinkFailed: 'Failed to copy share link to clipboard.',
     setPasswordToShareHint: 'Set a job password in job settings to enable sharing.',
@@ -193,6 +255,7 @@ export default {
     },
     history: {
       title: 'Production history',
+      refreshFailed: 'History change saved. The job or its draft protocol could not be refreshed.',
       empty: 'No updates yet',
       entry: '{quantity} added on {date}',
       entryDelivered: '{quantity} delivered on {date}',
@@ -202,7 +265,8 @@ export default {
       editTitle: 'Edit History Entry',
       editFailedTitle: 'Edit Failed Quantity',
       deleteTitle: 'Delete History Entry',
-      deleteMessage: 'Delete {quantity} parts from "{jobName}"? This will recalculate production totals.',
+      deleteMessage:
+        'Delete {quantity} parts from "{jobName}"? This will recalculate production totals.',
       deltaLabel: 'Quantity',
       deltaLabelFailed: 'Failed quantity',
       save: 'Save',
@@ -210,7 +274,8 @@ export default {
     },
     deleteModal: {
       title: 'Delete job',
-      message: 'Delete "{name}" permanently? This removes all production history and cannot be undone.',
+      message:
+        'Delete "{name}" permanently? This removes all production history and cannot be undone.',
     },
     archiveModal: {
       archiveTitle: 'Archive job',
@@ -334,4 +399,3 @@ export default {
     leaveSession: 'Leave shared job',
   },
 }
-

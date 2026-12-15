@@ -1,12 +1,17 @@
 <script setup lang="ts">
-import { computed, inject, onMounted, reactive, ref, type Ref } from 'vue'
+import { computed, inject, onMounted, onUnmounted, reactive, ref, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import ConfirmModal from '../components/ConfirmModal.vue'
 import ClientFormModal from '../components/clients/ClientFormModal.vue'
+import DeliveryProtocolActions from '../components/delivery/DeliveryProtocolActions.vue'
 import { useClientsStore } from '../stores/clients'
+import { useDeliveryProtocolsStore } from '../stores/deliveryProtocols'
+import { deliveryProtocolErrorKey } from '../utils/deliveryProtocols'
 
 const clientsStore = useClientsStore()
+const protocolsStore = useDeliveryProtocolsStore()
+let unsubscribeProtocols: (() => void) | undefined
 const { t } = useI18n()
 
 const showModal = ref(false)
@@ -31,8 +36,10 @@ const modalInitialValues = computed(() => {
 })
 
 onMounted(async () => {
-  await clientsStore.fetchClients()
+  unsubscribeProtocols = protocolsStore.subscribe()
+  await Promise.all([clientsStore.fetchClients(), protocolsStore.fetchDrafts()])
 })
+onUnmounted(() => unsubscribeProtocols?.())
 
 function openCreateModal() {
   modalMode.value = 'create'
@@ -97,7 +104,7 @@ async function confirmDelete() {
     closeDeleteModal()
   } catch (err) {
     console.error(err)
-    alert(t('errors.deleteClient'))
+    alert(t(deliveryProtocolErrorKey(err, 'errors.deleteClient')))
   } finally {
     deletingClientId.value = null
   }
@@ -149,6 +156,8 @@ async function confirmDelete() {
               <td>{{ client.jobs_in_production }}</td>
               <td>{{ client.unstarted_jobs }}</td>
               <td class="actions-cell">
+                <DeliveryProtocolActions :client-id="client.id" :client-name="client.company_name" />
+                <RouterLink class="btn btn-secondary btn-compact" :to="{ name: 'deliveryProtocols', query: { client: client.id } }">{{ t('protocols.clientHistory') }}</RouterLink>
                 <button
                   class="btn btn-secondary btn-compact"
                   :disabled="deletingClientId === client.id"
