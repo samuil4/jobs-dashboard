@@ -20,6 +20,7 @@ const panel = ref<HTMLElement>()
 const previousFocus = document.activeElement as HTMLElement | null
 let request = 0
 let refreshPending = false
+let attemptedProtocolId: string | undefined
 const draft = computed(() => (props.clientId ? store.byClient.get(props.clientId) : undefined))
 const busy = computed(() => Boolean(protocol.value && store.busyIds.has(protocol.value.id)))
 const rows = computed(() => groupProtocolItems(protocol.value?.items ?? []))
@@ -29,22 +30,23 @@ const titleId = `protocol-title-${props.protocolId ?? props.clientId}`
 
 async function load() {
   const current = ++request
+  const pinnedId = attemptedProtocolId ?? props.protocolId
   loading.value = true
   errorKey.value = ''
   try {
-    if (!props.protocolId) await store.fetchDrafts()
+    if (!pinnedId) await store.fetchDrafts()
     if (current !== request) return
-    if (!props.protocolId && store.draftsError) throw store.draftsError
+    if (!pinnedId && store.draftsError) throw store.draftsError
     // The detail request uses the latest draft summary available here.
     refreshPending = false
-    const protocolId = props.protocolId || draft.value?.id
+    const protocolId = pinnedId || draft.value?.id
     const data = protocolId ? await store.getProtocol(protocolId) : null
     if (current === request) protocol.value = data
   } catch (error) {
     if (current === request) errorKey.value = deliveryProtocolErrorKey(error)
   } finally {
     if (current === request) {
-      const shouldRefresh = refreshPending && !props.protocolId && !busy.value
+      const shouldRefresh = refreshPending && !pinnedId && !busy.value
       refreshPending = false
       if (shouldRefresh) void load()
       else loading.value = false
@@ -53,14 +55,13 @@ async function load() {
 }
 
 async function download() {
-  if (!protocol.value || busy.value) return
+  if (!protocol.value || loading.value || busy.value) return
   const protocolId = protocol.value.id
+  const action = protocol.value.status === 'draft' ? 'issue' : 'download'
+  if (action === 'issue') attemptedProtocolId = protocolId
   errorKey.value = ''
   try {
-    const updated = await store.download(
-      protocolId,
-      protocol.value.status === 'draft' ? 'issue' : 'download',
-    )
+    const updated = await store.download(protocolId, action)
     if (updated) protocol.value = updated
     else {
       // The file was downloaded successfully. A failed metadata refresh must
@@ -110,7 +111,7 @@ function keydown(event: KeyboardEvent) {
 watch(
   [() => draft.value?.id, () => draft.value?.updated_at],
   () => {
-    if (props.protocolId || busy.value) return
+    if (attemptedProtocolId || props.protocolId || busy.value) return
     if (loading.value) refreshPending = true
     else if (!protocol.value || protocol.value.status === 'draft') void load()
   },

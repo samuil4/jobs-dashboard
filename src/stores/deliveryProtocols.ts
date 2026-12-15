@@ -22,6 +22,7 @@ export const useDeliveryProtocolsStore = defineStore('deliveryProtocols', () => 
   let channel: ReturnType<typeof supabase.channel> | null = null
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
   let draftRequest = 0
+  let latestDraftRefresh: Promise<boolean>
   const changeListeners = new Set<() => void>()
   const downloads = new Map<string, Promise<DeliveryProtocol | null>>()
 
@@ -33,8 +34,16 @@ export const useDeliveryProtocolsStore = defineStore('deliveryProtocols', () => 
     { flush: 'sync' },
   )
 
-  async function fetchDrafts(): Promise<boolean> {
+  function fetchDrafts(): Promise<boolean> {
     const request = ++draftRequest
+    const refresh = loadDrafts(request).then((success) =>
+      request === draftRequest ? success : latestDraftRefresh,
+    )
+    if (request === draftRequest) latestDraftRefresh = refresh
+    return refresh
+  }
+
+  async function loadDrafts(request: number): Promise<boolean> {
     try {
       const { data, error } = await supabase.rpc('get_delivery_protocol_drafts')
       if (request === draftRequest) {

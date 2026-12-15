@@ -581,13 +581,15 @@ export const useJobsStore = defineStore('jobs', () => {
       }
       throw rpcError
     }
+    const deleted = data?.deleted === true
     try {
-      mergeJobUpdate(request.jobId, parseJobUpdateRecord(data))
+      if (!deleted) mergeJobUpdate(request.jobId, parseJobUpdateRecord(data))
     } catch (error) {
       retainUnconfirmedDelivery(request, error)
     }
     deliveryRequests.value.delete(request.requestId)
-    await useDeliveryProtocolsStore().fetchDrafts()
+    if (deleted) await refreshHistory(request.jobId)
+    else await useDeliveryProtocolsStore().fetchDrafts()
   }
 
   async function retryDelivery(requestId: string, updatedBy?: string | null) {

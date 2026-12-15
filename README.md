@@ -369,7 +369,7 @@ The page reads a rolling 25-month window (one extra month supplies the baseline 
 
 ### Delivery protocols
 
-For a new installation, apply `supabase/migrations/0013_delivery_protocols.sql` and `0014_delivery_protocol_fixes.sql` in that order, then deploy:
+For a new installation, apply `supabase/migrations/0013_delivery_protocols.sql`, `0014_delivery_protocol_fixes.sql`, and `0016_delivery_requests.sql` in that order, then deploy:
 
 ```bash
 supabase functions deploy delivery-protocol-pdf
@@ -378,7 +378,7 @@ supabase functions deploy manage-client-users
 
 The PDF function uses the standard `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` function environment variables. `supabase/config.toml` bundles the fonts and vector logo. Keep the `assets` directory when deploying. The PDF generator follows the [PDF-LIB custom font API](https://pdf-lib.js.org/docs/api/classes/pdfdocument#embedfont) and [Supabase static file bundling configuration](https://supabase.com/docs/guides/local-development/cli/config#functions.function_name.static_files).
 
-Apply the protocol schema and fixes before releasing the frontend. The frontend requires the RPCs from `0013`, and `0014` removes abandoned empty drafts. Apply migrations individually if the existing database was set up through the SQL editor.
+Apply the protocol schema and fixes before releasing the frontend. The frontend requires the RPCs from `0013`, `0014` removes abandoned empty drafts, and `0016` preserves delivery request IDs after history deletion. Apply migrations individually if the existing database was set up through the SQL editor.
 
 Before releasing the frontend, verify one issue/download in staging using the deployed function: check Cyrillic, the final table row and signatures, then retry downloading the same number from history. This verifies the actual function bundle and private Storage access; local tests alone do not prove a successful Supabase deployment. A missing or corrupt packaged font now fails before a draft is frozen or numbered.
 
@@ -445,7 +445,7 @@ If the code is already pulled locally, the remaining setup to make the new clien
 8. Create at least one staff account in Supabase Auth.
 9. Sign in as staff and create client accounts from the new clients page instead of creating them manually in the Supabase Auth dashboard.
 10. Optionally apply `supabase/migrations/0012_delivery_stats_index.sql` to speed up the statistics page.
-11. Apply `supabase/migrations/0013_delivery_protocols.sql` and `0014_delivery_protocol_fixes.sql`, then deploy `delivery-protocol-pdf` and the updated `manage-client-users` before releasing the protocol frontend. Apply `0015_experify_protocol_branding.sql` after deploying the PDF function with the bundled Experify logo.
+11. Apply `supabase/migrations/0013_delivery_protocols.sql`, `0014_delivery_protocol_fixes.sql`, and `0016_delivery_requests.sql`, then deploy `delivery-protocol-pdf` and the updated `manage-client-users` before releasing the protocol frontend. Apply `0015_experify_protocol_branding.sql` after deploying the PDF function with the bundled Experify logo.
 
 Recommended manual verification after setup:
 

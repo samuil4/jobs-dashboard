@@ -67,6 +67,7 @@ before(async () => {
   await db.exec(await sqlFile('../supabase/migrations/0013_delivery_protocols.sql'))
   await db.exec(await sqlFile('../supabase/migrations/0014_delivery_protocol_fixes.sql'))
   await db.exec(await sqlFile('../supabase/migrations/0015_experify_protocol_branding.sql'))
+  await db.exec(await sqlFile('../supabase/migrations/0016_delivery_requests.sql'))
   const { rows } = await db.query<{ company_name: string }>(
     'SELECT company_name FROM company_settings',
   )
@@ -74,7 +75,7 @@ before(async () => {
 })
 beforeEach(async () => {
   await db.exec(
-    'RESET ROLE; TRUNCATE delivery_protocol_items, delivery_protocols, job_updates, jobs, clients, auth.users, storage.objects CASCADE;',
+    'RESET ROLE; TRUNCATE delivery_protocol_items, delivery_protocols, delivery_requests, job_updates, jobs, clients, auth.users, storage.objects CASCADE;',
   )
   await db.query('INSERT INTO auth.users (id) VALUES ($1), ($2), ($3)', [
     staff,
@@ -120,6 +121,26 @@ test('idempotency key cannot record or attach the same delivery twice', async ()
   assert.equal(await delivered(), 10)
   await assert.rejects(deliver(11, job, key), /delivery_request_conflict/)
   assert.equal((await db.query('SELECT * FROM delivery_protocol_items')).rows.length, 1)
+})
+
+test('retrying a deleted delivery keeps its history, quantity and draft removed', async () => {
+  const key = '00000000-0000-4000-8000-000000000098'
+  const event = await deliver(10, job, key)
+  await db.query("SELECT mutate_job_history($1, $2, 'update', 7)", [job, event.id])
+  await db.query("SELECT mutate_job_history($1, $2, 'delete')", [job, event.id])
+
+  const { rows } = await db.query('SELECT public.add_delivery($1, 10, NULL, now(), $2) AS event', [
+    job,
+    key,
+  ])
+  assert.deepEqual(rows[0]!.event, { deleted: true })
+  assert.equal(await delivered(), 0)
+  assert.equal(
+    (await db.query("SELECT id FROM job_updates WHERE update_type = 'delivery'")).rows.length,
+    0,
+  )
+  assert.equal((await db.query('SELECT id FROM delivery_protocols')).rows.length, 0)
+  await assert.rejects(deliver(11, job, key), /delivery_request_conflict/)
 })
 
 test('invalid or unassigned deliveries roll back the event, totals and draft', async () => {

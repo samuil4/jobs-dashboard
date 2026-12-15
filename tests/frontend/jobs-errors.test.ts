@@ -109,6 +109,30 @@ it('retries the original delivery after a separate same-quantity delivery succee
   expect(store.unconfirmedDeliveries).toHaveLength(0)
 })
 
+it('resolves a deleted delivery retry and refreshes the job without merging the delivery', async () => {
+  const store = deliveryStore()
+  const job = { ...store.jobs[0]! }
+  await expect(store.addDelivery(job.id, 5, 'staff-1')).rejects.toThrow('delivery_result_unknown')
+  const request = store.unconfirmedDeliveries[0]!
+  store.mergeJobUpdate(job.id, {
+    id: 'event-1',
+    job_id: job.id,
+    delta: 5,
+    update_type: 'delivery',
+    created_at: '2026-12-15T08:00:00Z',
+  })
+  const single = vi.fn().mockResolvedValue({ data: job, error: null })
+  api.from.mockReturnValue({ select: () => ({ eq: () => ({ single }) }) })
+  api.rpc.mockResolvedValueOnce({ data: { deleted: true }, error: null, status: 200 })
+
+  await store.retryDelivery(request.requestId, 'staff-1')
+
+  expect(single).toHaveBeenCalledOnce()
+  expect(store.jobs[0]?.delivered).toBe(0)
+  expect(store.jobs[0]?.job_updates).toEqual([])
+  expect(store.unconfirmedDeliveries).toHaveLength(0)
+})
+
 it('retains each uncertain delivery independently while retrying another', async () => {
   const store = deliveryStore()
   await expect(store.addDelivery('job-1', 5, 'staff-1')).rejects.toThrow('delivery_result_unknown')

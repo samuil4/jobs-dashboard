@@ -240,6 +240,38 @@ describe('download contract', () => {
   })
 })
 
+describe('draft refresh', () => {
+  it.each([false, true])(
+    'reports the outcome %s of the latest refresh to stale callers',
+    async (success) => {
+      const store = useDeliveryProtocolsStore()
+      const older = deferred<{ data: (typeof draftSummary)[]; error: null }>()
+      const latest = deferred<{ data: (typeof draftSummary)[] | null; error: Error | null }>()
+      api.rpc.mockReturnValueOnce(older.promise).mockReturnValueOnce(latest.promise)
+      const first = store.fetchDrafts()
+      const second = store.fetchDrafts()
+      const completed = vi.fn()
+      void first.then(completed)
+
+      if (success) older.reject(new Error('Stale refresh failed'))
+      else older.resolve({ data: [{ ...draftSummary, id: 'stale' }], error: null })
+      await flushPromises()
+      expect(completed).not.toHaveBeenCalled()
+      expect(store.drafts).toEqual([])
+      expect(store.draftsError).toBeNull()
+      expect(store.draftsLoaded).toBe(false)
+
+      const data = success ? [draftSummary] : null
+      const error = success ? null : new Error('Latest refresh failed')
+      latest.resolve({ data, error })
+      expect(await Promise.all([first, second])).toEqual([success, success])
+      expect(store.drafts).toEqual(data ?? [])
+      expect(store.draftsError).toBe(error)
+      expect(store.draftsLoaded).toBe(true)
+    },
+  )
+})
+
 describe('protocol preview', () => {
   it.each(['resolves', 'rejects'] as const)(
     'loads the latest client draft once a pending preview request %s',
@@ -296,6 +328,37 @@ describe('protocol preview', () => {
     expect(get.mock.calls).toEqual([[draft.id]])
     expect(fetchDrafts).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain(draft.items[0]!.job_name)
+  })
+
+  it('retries issuance for the attempted protocol after a newer client draft appears', async () => {
+    const store = useDeliveryProtocolsStore()
+    store.drafts = [draftSummary]
+    const newer = { ...draft, id: 'protocol-2' }
+    vi.spyOn(store, 'fetchDrafts').mockResolvedValue(true)
+    const get = vi
+      .spyOn(store, 'getProtocol')
+      .mockImplementation(async (id) => (id === draft.id ? draft : newer))
+    const download = vi
+      .spyOn(store, 'download')
+      .mockRejectedValueOnce(new Error('Issue failed'))
+      .mockResolvedValueOnce(issued)
+    const wrapper = render(DeliveryProtocolModal, { clientId: draft.client_id })
+    await flushPromises()
+    await wrapper.get('footer button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+
+    store.drafts = [{ ...draftSummary, id: newer.id }]
+    await flushPromises()
+    await wrapper.get('footer button').trigger('click')
+    await flushPromises()
+
+    expect(get.mock.calls).toEqual([[draft.id], [draft.id]])
+    expect(download.mock.calls).toEqual([
+      [draft.id, 'issue'],
+      [draft.id, 'issue'],
+    ])
+    expect(wrapper.text()).toContain(issued.number)
   })
 
   it('uses the successful download result without an extra RPC that can show a false error', async () => {
