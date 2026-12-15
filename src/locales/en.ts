@@ -38,6 +38,8 @@ export default {
     page: 'Page {page} of {pages}',
     protocolCount: '{count} protocol | {count} protocols',
     errors: {
+      deliveryResultUnknown:
+        'Delivery confirmation was not received. Use “Try again” under “Unconfirmed deliveries”.',
       generic: 'Unable to load delivery protocols. Please try again.',
       clientRequired: 'Assign a client to the job before recording a delivery.',
       deliveryLocked:
@@ -186,6 +188,8 @@ export default {
     addFailedProduction: 'Add failed production',
     failedProductionModalTitle: 'Add failed production',
     deliveryModalTitle: 'Add delivery',
+    unconfirmedDeliveries: 'Unconfirmed deliveries',
+    unconfirmedDelivery: '{job} · {count} pcs',
     shareLinkCopied: 'Link copied',
     copyShareLinkFailed: 'Failed to copy share link to clipboard.',
     setPasswordToShareHint: 'Set a job password in job settings to enable sharing.',
@@ -251,6 +255,7 @@ export default {
     },
     history: {
       title: 'Production history',
+      refreshFailed: 'History change saved. The job or its draft protocol could not be refreshed.',
       empty: 'No updates yet',
       entry: '{quantity} added on {date}',
       entryDelivered: '{quantity} delivered on {date}',

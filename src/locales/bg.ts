@@ -38,6 +38,8 @@ export default {
     page: 'Страница {page} от {pages}',
     protocolCount: '{count} протокол | {count} протокола',
     errors: {
+      deliveryResultUnknown:
+        'Не получихме потвърждение за доставката. Използвайте „Опитай отново“ в „Непотвърдени доставки“.',
       generic: 'Протоколите не могат да бъдат заредени. Опитайте отново.',
       clientRequired: 'Задайте клиент на поръчката преди да запишете доставка.',
       deliveryLocked:
@@ -188,6 +190,8 @@ export default {
     addFailedProduction: 'Добави неуспешно производство',
     failedProductionModalTitle: 'Добави неуспешно производство',
     deliveryModalTitle: 'Добави доставка',
+    unconfirmedDeliveries: 'Непотвърдени доставки',
+    unconfirmedDelivery: '{job} · {count} бр.',
     shareLinkCopied: 'Линкът е копиран',
     copyShareLinkFailed: 'Неуспешно копиране на линка в клипборда.',
     setPasswordToShareHint:
@@ -254,6 +258,8 @@ export default {
     },
     history: {
       title: 'История',
+      refreshFailed:
+        'Промяната в историята е запазена. Заданието или черновата на протокола не можа да се обнови.',
       empty: 'Няма записани промени',
       entry: 'Добавени {quantity} на {date}',
       entryDelivered: '{quantity} доставени на {date}',

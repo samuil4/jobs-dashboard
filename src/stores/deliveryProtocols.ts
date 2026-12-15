@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { supabase } from '../lib/supabase'
 import type {
   DeliveryProtocol,
@@ -11,11 +11,12 @@ import { sofiaDate } from '../utils/deliveryProtocols'
 import { useAuthStore } from './auth'
 
 export const useDeliveryProtocolsStore = defineStore('deliveryProtocols', () => {
+  const auth = useAuthStore()
   const drafts = ref<DeliveryProtocolSummary[]>([])
   const draftsError = ref<unknown>(null)
   const draftsLoaded = ref(false)
   const busyIds = ref(new Set<string>())
-  const edits = ref<Record<string, ProtocolDetails>>({})
+  const edits = ref<Record<string, { userId: string; details: ProtocolDetails }>>({})
   const byClient = computed(() => new Map(drafts.value.map((draft) => [draft.client_id, draft])))
   let subscriptionUsers = 0
   let channel: ReturnType<typeof supabase.channel> | null = null
@@ -24,15 +25,26 @@ export const useDeliveryProtocolsStore = defineStore('deliveryProtocols', () => 
   const changeListeners = new Set<() => void>()
   const downloads = new Map<string, Promise<DeliveryProtocol | null>>()
 
-  async function fetchDrafts() {
+  watch(
+    () => auth.userId,
+    () => {
+      edits.value = {}
+    },
+    { flush: 'sync' },
+  )
+
+  async function fetchDrafts(): Promise<boolean> {
     const request = ++draftRequest
     try {
       const { data, error } = await supabase.rpc('get_delivery_protocol_drafts')
-      if (request !== draftRequest) return
-      draftsError.value = error
-      if (!error) drafts.value = (data ?? []) as DeliveryProtocolSummary[]
+      if (request === draftRequest) {
+        draftsError.value = error
+        if (!error) drafts.value = (data ?? []) as DeliveryProtocolSummary[]
+      }
+      return !error
     } catch (error) {
       if (request === draftRequest) draftsError.value = error
+      return false
     } finally {
       if (request === draftRequest) draftsLoaded.value = true
     }
@@ -61,7 +73,10 @@ export const useDeliveryProtocolsStore = defineStore('deliveryProtocols', () => 
           { event: '*', schema: 'public', table: 'delivery_protocol_items' },
           refresh,
         )
-        .subscribe()
+        .subscribe((status) => {
+          // Catch up on changes committed while the channel was joining.
+          if (status === 'SUBSCRIBED') refresh()
+        })
     }
     let active = true
     return () => {
@@ -77,16 +92,20 @@ export const useDeliveryProtocolsStore = defineStore('deliveryProtocols', () => 
   }
 
   function detailsFor(protocolId: string): ProtocolDetails {
-    if (!edits.value[protocolId]) {
-      const user = useAuthStore().user
-      const name =
-        user?.user_metadata?.full_name ||
-        user?.user_metadata?.username ||
-        user?.email?.split('@')[0] ||
-        ''
-      edits.value[protocolId] = { preparedByName: String(name), documentDate: sofiaDate() }
-    }
-    return edits.value[protocolId]!
+    const { user, userId } = auth
+    const cached = edits.value[protocolId]
+    if (cached && cached.userId === userId) return cached.details
+
+    const name =
+      user?.user_metadata?.full_name ||
+      user?.user_metadata?.username ||
+      user?.email?.split('@')[0] ||
+      ''
+    const details = { preparedByName: String(name), documentDate: sofiaDate() }
+    if (!userId) return details
+
+    edits.value[protocolId] = { userId, details }
+    return edits.value[protocolId]!.details
   }
 
   async function getProtocol(id: string): Promise<DeliveryProtocol> {
@@ -143,7 +162,8 @@ export const useDeliveryProtocolsStore = defineStore('deliveryProtocols', () => 
       link.click()
       link.remove()
       setTimeout(() => URL.revokeObjectURL(url), 60_000)
-      delete edits.value[id]
+      // The account may have changed while the PDF was being generated.
+      if (edits.value[id]?.details === details) delete edits.value[id]
       return protocol
     } finally {
       await fetchDrafts()

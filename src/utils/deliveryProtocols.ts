@@ -39,6 +39,7 @@ export function protocolDateLabel(value: string, locale: string): string {
 
 const errorKeys: Record<string, string> = {
   delivery_client_required: 'clientRequired',
+  delivery_result_unknown: 'deliveryResultUnknown',
   protocol_delivery_locked: 'deliveryLocked',
   protocol_job_locked: 'jobLocked',
   protocol_client_locked: 'clientLocked',

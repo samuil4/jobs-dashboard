@@ -38,6 +38,8 @@ export default {
     page: 'Сторінка {page} з {pages}',
     protocolCount: '{count} протокол | {count} протоколи | {count} протоколів',
     errors: {
+      deliveryResultUnknown:
+        'Підтвердження доставки не отримано. Скористайтеся кнопкою «Спробувати знову» в розділі «Непідтверджені доставки».',
       generic: 'Не вдалося завантажити протоколи. Спробуйте знову.',
       clientRequired: 'Призначте клієнта замовленню перед записом поставки.',
       deliveryLocked:
@@ -185,6 +187,8 @@ export default {
     addFailedProduction: 'Додати брак',
     failedProductionModalTitle: 'Додати браковане виробництво',
     deliveryModalTitle: 'Додати доставку',
+    unconfirmedDeliveries: 'Непідтверджені доставки',
+    unconfirmedDelivery: '{job} · {count} шт.',
     shareLinkCopied: 'Посилання скопійовано',
     copyShareLinkFailed: 'Не вдалося скопіювати посилання в буфер обміну.',
     setPasswordToShareHint: 'Встановіть пароль завдання в налаштуваннях, щоб увімкнути поширення.',
@@ -250,6 +254,8 @@ export default {
     },
     history: {
       title: 'Історія виробництва',
+      refreshFailed:
+        'Зміну в історії збережено. Не вдалося оновити завдання або чернетку протоколу.',
       empty: 'Немає записів',
       entry: 'Додано {quantity} {date}',
       entryDelivered: '{quantity} доставлено {date}',

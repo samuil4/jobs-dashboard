@@ -33,6 +33,14 @@ type SelectedJobResponse = Omit<JobRecord, 'client'> & {
 type NormalizedSelectedJobRow = JobRecord & {
   job_updates: JobUpdateRecord[] | null
 }
+type DeliveryRequest = {
+  requestId: string
+  jobId: string
+  jobName: string
+  delta: number
+  updatedBy: string | null
+  requestedAt: number
+}
 
 export const useJobsStore = defineStore('jobs', () => {
   const jobs = ref<JobWithHistory[]>([])
@@ -41,9 +49,9 @@ export const useJobsStore = defineStore('jobs', () => {
   let fetchJobsInFlight = 0
   const error = ref<string | null>(null)
   const searchTerm = ref('')
-  // Keep the key after an uncertain network response so retrying the same
-  // quantity cannot record a second event if the first request committed.
-  const deliveryRequests = new Map<string, { delta: number; requestId: string }>()
+  const deliveryRequests = ref(new Map<string, DeliveryRequest>())
+  const unconfirmedDeliveries = computed(() => [...deliveryRequests.value.values()])
+  const deliveryRetries = new Map<string, Promise<void>>()
   const statusFilter = ref<StatusFilter>('all')
   const invoiceFilter = ref<InvoiceFilter>('all')
   const LS_SHOW_ARCHIVED_KEY = 'jobs:showArchived'
@@ -449,6 +457,14 @@ export const useJobsStore = defineStore('jobs', () => {
     jobs.value = jobs.value.map((job) => job.id === jobId ? withHistory(rest, job_updates) : job)
   }
 
+  async function refreshHistory(jobId: string) {
+    const [job, drafts] = await Promise.allSettled([
+      refreshJob(jobId),
+      useDeliveryProtocolsStore().fetchDrafts(),
+    ])
+    return job.status === 'fulfilled' && drafts.status === 'fulfilled' && drafts.value
+  }
+
   async function mutateHistory(jobId: string, historyId: string, action: 'update' | 'delete', delta?: number) {
     const { error: rpcError } = await supabase.rpc('mutate_job_history', {
       p_job_id: jobId, p_history_id: historyId, p_action: action, p_delta: delta ?? null,
@@ -456,7 +472,6 @@ export const useJobsStore = defineStore('jobs', () => {
     if (rpcError) {
       throw rpcError
     }
-    await Promise.all([refreshJob(jobId), useDeliveryProtocolsStore().fetchDrafts()])
   }
 
   async function deleteHistoryItem(jobId: string, historyId: string) {
@@ -531,21 +546,59 @@ export const useJobsStore = defineStore('jobs', () => {
     if (!job) throw new Error('job_not_found')
     if (!job.client_id) throw new Error('delivery_client_required')
     if (!Number.isSafeInteger(delta) || delta <= 0) throw new Error('invalid_delivery_quantity')
-    const previousRequest = deliveryRequests.get(id)
-    const requestId = previousRequest?.delta === delta ? previousRequest.requestId : crypto.randomUUID()
-    deliveryRequests.set(id, { delta, requestId })
-    const { data, error: rpcError } = await supabase.rpc('add_delivery', {
-      p_job_id: id, p_delta: delta, p_updated_by: updatedBy ?? null,
-      p_request_id: requestId,
+    await submitDelivery({
+      requestId: crypto.randomUUID(),
+      jobId: id,
+      jobName: job.name,
+      delta,
+      updatedBy: updatedBy ?? null,
+      requestedAt: Date.now(),
     })
+  }
+
+  function retainUnconfirmedDelivery(request: DeliveryRequest, cause: unknown): never {
+    deliveryRequests.value.set(request.requestId, request)
+    throw Object.assign(new Error('delivery_result_unknown'), { cause })
+  }
+
+  async function submitDelivery(request: DeliveryRequest) {
+    const { data, error: rpcError, status } = await Promise.resolve(
+      supabase.rpc('add_delivery', {
+        p_job_id: request.jobId,
+        p_delta: request.delta,
+        p_updated_by: request.updatedBy,
+        p_request_id: request.requestId,
+      }),
+    ).catch((error: unknown) => retainUnconfirmedDelivery(request, error))
     if (rpcError) {
-      if (rpcError.code) deliveryRequests.delete(id)
+      if (!rpcError.code || status === 0 || status === 408 || status >= 500) {
+        retainUnconfirmedDelivery(request, rpcError)
+      }
+      // A transport or auth failure does not resolve an earlier attempt.
+      // The RPC's business rejections come from the database under its job lock.
+      if (rpcError.code === 'P0001' && rpcError.message !== 'staff_only') {
+        deliveryRequests.value.delete(request.requestId)
+      }
       throw rpcError
     }
-    deliveryRequests.delete(id)
-    // Realtime can receive our own event before this request finishes.
-    mergeJobUpdate(id, parseJobUpdateRecord(data))
+    try {
+      mergeJobUpdate(request.jobId, parseJobUpdateRecord(data))
+    } catch (error) {
+      retainUnconfirmedDelivery(request, error)
+    }
+    deliveryRequests.value.delete(request.requestId)
     await useDeliveryProtocolsStore().fetchDrafts()
+  }
+
+  async function retryDelivery(requestId: string, updatedBy?: string | null) {
+    const request = deliveryRequests.value.get(requestId)
+    if (!request || request.updatedBy !== (updatedBy ?? null)) return
+    const inFlight = deliveryRetries.get(requestId)
+    if (inFlight) return inFlight
+
+    const retry = submitDelivery(request).finally(() => deliveryRetries.delete(requestId))
+    deliveryRetries.set(requestId, retry)
+    return retry
   }
 
   async function addFailedProduction(id: string, delta: number, updatedBy?: string | null) {
@@ -602,8 +655,11 @@ export const useJobsStore = defineStore('jobs', () => {
     addProduction,
     deleteHistoryItem,
     updateHistoryItem,
+    refreshHistory,
     updateJobNotes,
     addDelivery,
+    unconfirmedDeliveries,
+    retryDelivery,
     addFailedProduction,
     mergeJobUpdate,
     setSearch,

@@ -19,9 +19,8 @@ const errorKey = ref('')
 const panel = ref<HTMLElement>()
 const previousFocus = document.activeElement as HTMLElement | null
 let request = 0
-const id = computed(
-  () => props.protocolId || (props.clientId ? store.byClient.get(props.clientId)?.id : undefined),
-)
+let refreshPending = false
+const draft = computed(() => (props.clientId ? store.byClient.get(props.clientId) : undefined))
 const busy = computed(() => Boolean(protocol.value && store.busyIds.has(protocol.value.id)))
 const rows = computed(() => groupProtocolItems(protocol.value?.items ?? []))
 const total = computed(() => rows.value.reduce((sum, row) => sum + row.quantity, 0))
@@ -34,13 +33,22 @@ async function load() {
   errorKey.value = ''
   try {
     if (!props.protocolId) await store.fetchDrafts()
+    if (current !== request) return
     if (!props.protocolId && store.draftsError) throw store.draftsError
-    const data = id.value ? await store.getProtocol(id.value) : null
+    // The detail request uses the latest draft summary available here.
+    refreshPending = false
+    const protocolId = props.protocolId || draft.value?.id
+    const data = protocolId ? await store.getProtocol(protocolId) : null
     if (current === request) protocol.value = data
   } catch (error) {
     if (current === request) errorKey.value = deliveryProtocolErrorKey(error)
   } finally {
-    if (current === request) loading.value = false
+    if (current === request) {
+      const shouldRefresh = refreshPending && !props.protocolId && !busy.value
+      refreshPending = false
+      if (shouldRefresh) void load()
+      else loading.value = false
+    }
   }
 }
 
@@ -100,10 +108,13 @@ function keydown(event: KeyboardEvent) {
 }
 
 watch(
-  () => (props.clientId ? store.byClient.get(props.clientId)?.updated_at : undefined),
+  [() => draft.value?.id, () => draft.value?.updated_at],
   () => {
-    if (!loading.value && !busy.value && protocol.value?.status === 'draft') void load()
+    if (props.protocolId || busy.value) return
+    if (loading.value) refreshPending = true
+    else if (!protocol.value || protocol.value.status === 'draft') void load()
   },
+  { flush: 'sync' },
 )
 onMounted(async () => {
   window.addEventListener('keydown', keydown, true)

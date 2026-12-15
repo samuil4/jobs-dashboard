@@ -11,7 +11,7 @@ vi.mock('../../src/stores/deliveryProtocols', () => ({
 const failure = { message: 'Network failed', code: '' }
 beforeEach(() => {
   setActivePinia(createPinia())
-  api.rpc.mockResolvedValue({ data: null, error: failure })
+  api.rpc.mockReset().mockResolvedValue({ data: null, error: failure, status: 0 })
 })
 
 it('a failed archive preserves the job list and keeps its error separate from load failures', async () => {
@@ -51,4 +51,86 @@ it('a mutation does not clear an existing load error', async () => {
   ]
   await expect(store.addProduction('job-1', 1)).rejects.toEqual(failure)
   expect(store.error).toBe('Unable to load jobs')
+})
+
+function deliveryStore() {
+  const store = useJobsStore()
+  store.jobs = [
+    {
+      id: 'job-1',
+      client_id: 'client-1',
+      name: 'Test job',
+      delivered: 0,
+      parts_produced: 20,
+      parts_needed: 20,
+      job_updates: [],
+    } as JobWithHistory,
+  ]
+  return store
+}
+
+it('retries the original delivery after a separate same-quantity delivery succeeds', async () => {
+  const store = deliveryStore()
+  const recorded = new Map<
+    string,
+    { id: string; job_id: string; delta: number; update_type: string; created_at: string }
+  >()
+  api.rpc.mockImplementation(async (_name, args) => {
+    let delivery = recorded.get(args.p_request_id)
+    if (!delivery) {
+      delivery = {
+        id: `event-${recorded.size + 1}`,
+        job_id: args.p_job_id,
+        delta: args.p_delta,
+        update_type: 'delivery',
+        created_at: '2026-12-15T08:00:00Z',
+      }
+      recorded.set(args.p_request_id, delivery)
+      if (recorded.size === 1) return { data: null, error: { code: 'ETIMEDOUT' }, status: 504 }
+    }
+    return { data: delivery, error: null, status: 200 }
+  })
+
+  await expect(store.addDelivery('job-1', 5, 'staff-1')).rejects.toThrow('delivery_result_unknown')
+  const original = store.unconfirmedDeliveries[0]!
+  await store.addDelivery('job-1', 5, 'staff-1')
+  expect(recorded.size).toBe(2)
+  expect(store.unconfirmedDeliveries).toEqual([original])
+
+  await store.retryDelivery(original.requestId, 'staff-1')
+  expect(api.rpc).toHaveBeenLastCalledWith('add_delivery', {
+    p_job_id: 'job-1',
+    p_delta: 5,
+    p_updated_by: 'staff-1',
+    p_request_id: original.requestId,
+  })
+  expect(recorded.size).toBe(2)
+  expect(store.jobs[0]?.delivered).toBe(10)
+  expect(store.unconfirmedDeliveries).toHaveLength(0)
+})
+
+it('retains each uncertain delivery independently while retrying another', async () => {
+  const store = deliveryStore()
+  await expect(store.addDelivery('job-1', 5, 'staff-1')).rejects.toThrow('delivery_result_unknown')
+  await expect(store.addDelivery('job-1', 3, 'staff-1')).rejects.toThrow('delivery_result_unknown')
+  const [first, second] = store.unconfirmedDeliveries
+  expect(first?.requestId).not.toBe(second?.requestId)
+
+  await expect(store.retryDelivery(first!.requestId, 'staff-1')).rejects.toThrow(
+    'delivery_result_unknown',
+  )
+  expect(store.unconfirmedDeliveries).toEqual([first, second])
+  api.rpc.mockResolvedValueOnce({
+    data: {
+      id: 'event-2',
+      job_id: 'job-1',
+      delta: 3,
+      update_type: 'delivery',
+      created_at: '2026-12-15T08:00:00Z',
+    },
+    error: null,
+    status: 200,
+  })
+  await store.retryDelivery(second!.requestId, 'staff-1')
+  expect(store.unconfirmedDeliveries).toEqual([first])
 })

@@ -2,6 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
+import { useAuthStore } from '../../src/stores/auth'
 import { useDeliveryProtocolsStore } from '../../src/stores/deliveryProtocols'
 import DeliveryProtocolModal from '../../src/components/delivery/DeliveryProtocolModal.vue'
 import DeliveryProtocolsView from '../../src/views/DeliveryProtocolsView.vue'
@@ -9,7 +10,7 @@ import bg from '../../src/locales/bg'
 import en from '../../src/locales/en'
 import uk from '../../src/locales/uk'
 import { pluralRules } from '../../src/i18n/pluralization'
-import { deliveryProtocolErrorKey } from '../../src/utils/deliveryProtocols'
+import { deliveryProtocolErrorKey, sofiaDate } from '../../src/utils/deliveryProtocols'
 
 const api = vi.hoisted(() => ({
   rpc: vi.fn(),
@@ -20,9 +21,6 @@ const api = vi.hoisted(() => ({
 vi.mock('../../src/lib/supabase', () => ({
   supabase: { ...api, functions: { invoke: api.invoke } },
 }))
-vi.mock('../../src/stores/auth', () => ({
-  useAuthStore: () => ({ user: { user_metadata: { full_name: 'Самуил' } } }),
-}))
 vi.mock('../../src/stores/clients', () => ({
   useClientsStore: () => ({
     fetchClients: vi.fn().mockResolvedValue(undefined),
@@ -32,6 +30,14 @@ vi.mock('../../src/stores/clients', () => ({
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }) }))
 vi.mock('vue-sonner', () => ({ toast: { error: vi.fn() } }))
 
+const staff = {
+  id: 'staff-1',
+  aud: 'authenticated',
+  app_metadata: {},
+  user_metadata: { full_name: 'Самуил' },
+  created_at: '',
+}
+const otherStaff = { ...staff, id: 'staff-2', user_metadata: { full_name: 'Олексій' } }
 const draft = {
   id: 'protocol-1',
   client_id: 'client-1',
@@ -56,6 +62,14 @@ const draft = {
       created_at: '',
     },
   ],
+}
+const draftSummary = {
+  id: draft.id,
+  client_id: draft.client_id,
+  client_name: draft.client_name,
+  item_count: 1,
+  total_quantity: 5,
+  updated_at: draft.updated_at,
 }
 const issued = {
   ...draft,
@@ -96,6 +110,7 @@ function render(
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  useAuthStore().user = staff
   api.rpc.mockReset().mockImplementation(async (name: string) => ({
     data: name === 'get_delivery_protocol' ? issued : [],
     error: null,
@@ -116,6 +131,69 @@ afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
   vi.useRealTimers()
   vi.unstubAllGlobals()
+})
+
+describe('protocol edit cache', () => {
+  it('discards all unsaved details when switching accounts or signing out', () => {
+    const auth = useAuthStore()
+    const store = useDeliveryProtocolsStore()
+    Object.assign(store.detailsFor(draft.id), {
+      preparedByName: 'Custom preparer',
+      documentDate: '2000-01-01',
+    })
+    store.detailsFor('protocol-2').preparedByName = 'Another unsaved name'
+
+    auth.user = otherStaff
+    const details = store.detailsFor(draft.id)
+    expect(details).toEqual({ preparedByName: 'Олексій', documentDate: sofiaDate() })
+    details.preparedByName = 'Second custom preparer'
+
+    auth.user = null
+    auth.user = otherStaff
+    expect(store.detailsFor(draft.id).preparedByName).toBe('Олексій')
+    auth.user = staff
+    expect(store.detailsFor('protocol-2').preparedByName).toBe('Самуил')
+  })
+
+  it('preserves the same user’s edits when retrying a failed PDF request', async () => {
+    vi.useFakeTimers()
+    const store = useDeliveryProtocolsStore()
+    const details = store.detailsFor(draft.id)
+    details.preparedByName = 'Custom preparer'
+    details.documentDate = '2026-12-14'
+    api.invoke.mockRejectedValueOnce(new Error('Network failed'))
+
+    await expect(store.download(draft.id, 'issue')).rejects.toThrow('Network failed')
+    useAuthStore().user = { ...staff }
+    expect(store.detailsFor(draft.id)).toBe(details)
+    await expect(store.download(draft.id, 'issue')).resolves.toEqual(issued)
+    expect(api.invoke).toHaveBeenLastCalledWith('delivery-protocol-pdf', {
+      body: {
+        action: 'issue',
+        protocol_id: draft.id,
+        prepared_by_name: 'Custom preparer',
+        document_date: '2026-12-14',
+      },
+    })
+    expect(store.detailsFor(draft.id).preparedByName).toBe('Самуил')
+  })
+
+  it('preserves the new account’s edits when an earlier download completes', async () => {
+    vi.useFakeTimers()
+    const pending = deferred<{ data: Blob; error: null }>()
+    api.invoke.mockReturnValueOnce(pending.promise)
+    const store = useDeliveryProtocolsStore()
+    const download = store.download(draft.id, 'issue')
+
+    useAuthStore().user = otherStaff
+    const details = store.detailsFor(draft.id)
+    details.preparedByName = 'Second custom preparer'
+    pending.resolve({ data: new Blob(['%PDF'], { type: 'application/pdf' }), error: null })
+    await download
+
+    expect(store.detailsFor(draft.id)).toBe(details)
+    expect(store.detailsFor(draft.id).preparedByName).toBe('Second custom preparer')
+  })
 })
 
 describe('download contract', () => {
@@ -163,6 +241,63 @@ describe('download contract', () => {
 })
 
 describe('protocol preview', () => {
+  it.each(['resolves', 'rejects'] as const)(
+    'loads the latest client draft once a pending preview request %s',
+    async (outcome) => {
+      const store = useDeliveryProtocolsStore()
+      store.drafts = [draftSummary]
+      const pending = deferred<typeof draft | typeof issued>()
+      const latest = {
+        ...draft,
+        id: 'protocol-3',
+        updated_at: outcome === 'resolves' ? draft.updated_at : '2026-12-15T08:30:00Z',
+        items: [{ ...draft.items[0]!, job_name: 'Latest draft item' }],
+      }
+      vi.spyOn(store, 'fetchDrafts').mockResolvedValue(true)
+      const get = vi
+        .spyOn(store, 'getProtocol')
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValue(latest)
+      const wrapper = render(DeliveryProtocolModal, { clientId: draft.client_id })
+      await flushPromises()
+      expect(get.mock.calls).toEqual([[draft.id]])
+
+      const changed = { ...draftSummary, id: 'protocol-2', updated_at: latest.updated_at }
+      store.drafts = [changed]
+      await flushPromises()
+      store.drafts = [{ ...changed, id: latest.id }]
+      await flushPromises()
+      expect(get.mock.calls).toEqual([[draft.id]])
+
+      if (outcome === 'resolves') pending.resolve(issued)
+      else pending.reject(new Error('Previous draft unavailable'))
+      await flushPromises()
+
+      expect(get.mock.calls).toEqual([[draft.id], [latest.id]])
+      expect(wrapper.text()).toContain('Latest draft item')
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    },
+  )
+
+  it('keeps an explicit protocol preview pinned when its client gets a newer draft', async () => {
+    const store = useDeliveryProtocolsStore()
+    store.drafts = [draftSummary]
+    const fetchDrafts = vi.spyOn(store, 'fetchDrafts').mockResolvedValue(true)
+    const get = vi.spyOn(store, 'getProtocol').mockResolvedValue(draft)
+    const wrapper = render(DeliveryProtocolModal, {
+      protocolId: draft.id,
+      clientId: draft.client_id,
+    })
+    await flushPromises()
+
+    store.drafts = [{ ...draftSummary, id: 'protocol-2', updated_at: '2026-12-15T08:30:00Z' }]
+    await flushPromises()
+
+    expect(get.mock.calls).toEqual([[draft.id]])
+    expect(fetchDrafts).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain(draft.items[0]!.job_name)
+  })
+
   it('uses the successful download result without an extra RPC that can show a false error', async () => {
     const store = useDeliveryProtocolsStore()
     const get = vi
@@ -195,6 +330,42 @@ describe('protocol preview', () => {
 })
 
 describe('history refresh', () => {
+  it('catches up drafts and history when the realtime channel joins', async () => {
+    vi.useFakeTimers()
+    const channel = {
+      on: vi.fn(() => channel),
+      subscribe: vi.fn<(callback?: (status: string) => void) => unknown>(() => channel),
+    }
+    api.channel.mockReturnValue(channel)
+    let visibleHistory: typeof history = { rows: [], total: 0 }
+    api.rpc.mockImplementation(async (name: string) => ({
+      data: name === 'list_delivery_protocols' ? visibleHistory : [],
+      error: null,
+    }))
+    const store = useDeliveryProtocolsStore()
+    store.drafts = [draftSummary]
+    const wrapper = render(DeliveryProtocolsView)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain(issued.number)
+
+    // The draft is issued after the first history query and before the channel joins.
+    visibleHistory = history
+    const reportStatus = channel.subscribe.mock.lastCall?.[0]
+    reportStatus?.('TIMED_OUT')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(api.rpc).toHaveBeenCalledTimes(1)
+
+    reportStatus?.('SUBSCRIBED')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(api.rpc.mock.calls.map(([name]) => name)).toEqual([
+      'list_delivery_protocols',
+      'get_delivery_protocol_drafts',
+      'list_delivery_protocols',
+    ])
+    expect(store.drafts).toEqual([])
+    expect(wrapper.text()).toContain(issued.number)
+  })
+
   it('keeps the previous table visible until a refresh completes', async () => {
     const store = useDeliveryProtocolsStore()
     vi.spyOn(store, 'subscribe').mockReturnValue(() => undefined)

@@ -3,6 +3,7 @@ import { computed, inject, onMounted, onUnmounted, reactive, ref, watch, type Re
 import { storeToRefs } from 'pinia'
 import { format } from 'date-fns'
 import { useI18n } from 'vue-i18n'
+import { toast } from 'vue-sonner'
 
 import ConfirmModal from '../components/ConfirmModal.vue'
 import HistoryEditModal from '../components/dashboard/HistoryEditModal.vue'
@@ -32,6 +33,9 @@ let unsubscribeProtocols: (() => void) | undefined
 const { t } = useI18n()
 
 const { filteredMainListJobs, filteredArchivedJobs, loading, error } = storeToRefs(jobsStore)
+const unconfirmedDeliveries = computed(() =>
+  jobsStore.unconfirmedDeliveries.filter((request) => request.updatedBy === authStore.userId),
+)
 
 const LS_ARCHIVED_COLUMN_COLLAPSED = 'dashboard:archivedColumnCollapsed'
 const LS_CLIENT_GROUP_ORDER = 'dashboard:clientGroupOrder'
@@ -285,12 +289,11 @@ const editingJobId = ref<string | null>(null)
 const modalSubmitting = ref(false)
 const archiveSubmitting = ref(false)
 const deleteSubmitting = ref(false)
-const historyEditSubmitting = ref(false)
-const historyDeleteSubmitting = ref(false)
 const notesPendingIds = reactive(new Set<string>())
 const productionPendingIds = reactive(new Set<string>())
 const deliveryPendingIds = reactive(new Set<string>())
 const failedProductionPendingIds = reactive(new Set<string>())
+const historyPendingIds = reactive(new Set<string>())
 const deleteModal = reactive({
   show: false,
   jobId: null as string | null,
@@ -316,6 +319,8 @@ const historyDeleteModal = reactive({
   jobName: '',
   delta: 0,
 })
+const historyEditSubmitting = computed(() => historyPendingIds.has(historyEditModal.jobId ?? ''))
+const historyDeleteSubmitting = computed(() => historyPendingIds.has(historyDeleteModal.jobId ?? ''))
 
 const modalInitialValues = computed(() => {
   if (!editingJobId.value) return undefined
@@ -349,7 +354,8 @@ function isJobBusy(jobId: string) {
     notesPendingIds.has(jobId) ||
     productionPendingIds.has(jobId) ||
     deliveryPendingIds.has(jobId) ||
-    failedProductionPendingIds.has(jobId)
+    failedProductionPendingIds.has(jobId) ||
+    historyPendingIds.has(jobId)
   )
 }
 
@@ -500,14 +506,24 @@ async function handleUpdateNotes(jobId: string, notes: string | null) {
   })
 }
 
-async function handleDelivery(
+type DeliveryCallbacks = { onSuccess: () => void; onError: (message: string) => void }
+
+function handleDelivery(jobId: string, delta: number, callbacks?: DeliveryCallbacks) {
+  return runDelivery(jobId, () => jobsStore.addDelivery(jobId, delta, authStore.userId), callbacks)
+}
+
+function handleDeliveryRetry(jobId: string, requestId: string) {
+  return runDelivery(jobId, () => jobsStore.retryDelivery(requestId, authStore.userId))
+}
+
+async function runDelivery(
   jobId: string,
-  delta: number,
-  callbacks?: { onSuccess: () => void; onError: (message: string) => void },
+  action: () => Promise<void>,
+  callbacks?: DeliveryCallbacks,
 ) {
   await withPending(deliveryPendingIds, jobId, async () => {
     try {
-      await jobsStore.addDelivery(jobId, delta, authStore.userId)
+      await action()
       callbacks?.onSuccess?.()
     } catch (err) {
       console.error(err)
@@ -563,18 +579,14 @@ function closeHistoryEditModal() {
   historyEditModal.updateType = undefined
 }
 
-async function handleSaveHistoryEdit(newDelta: number) {
-  if (!historyEditModal.jobId || !historyEditModal.historyId || historyEditSubmitting.value) return
-  historyEditSubmitting.value = true
-  try {
-    await jobsStore.updateHistoryItem(historyEditModal.jobId, historyEditModal.historyId, newDelta)
-    closeHistoryEditModal()
-  } catch (err) {
-    console.error(err)
-    alert(t(deliveryProtocolErrorKey(err, 'errors.updateProduction')))
-  } finally {
-    historyEditSubmitting.value = false
-  }
+function handleSaveHistoryEdit(newDelta: number) {
+  const { jobId, historyId } = historyEditModal
+  if (!jobId || !historyId) return
+  return runHistoryMutation(
+    jobId,
+    () => jobsStore.updateHistoryItem(jobId, historyId, newDelta),
+    closeHistoryEditModal,
+  )
 }
 
 function handleDeleteHistory(jobId: string, historyId: string) {
@@ -596,19 +608,50 @@ function closeHistoryDeleteModal() {
   historyDeleteModal.delta = 0
 }
 
-async function confirmDeleteHistory() {
-  if (!historyDeleteModal.jobId || !historyDeleteModal.historyId || historyDeleteSubmitting.value)
+function confirmDeleteHistory() {
+  const { jobId, historyId } = historyDeleteModal
+  if (!jobId || !historyId) return
+  return runHistoryMutation(
+    jobId,
+    () => jobsStore.deleteHistoryItem(jobId, historyId),
+    closeHistoryDeleteModal,
+  )
+}
+
+function runHistoryMutation(jobId: string, mutate: () => Promise<void>, closeModal: () => void) {
+  return withPending(historyPendingIds, jobId, async () => {
+    try {
+      await mutate()
+    } catch (err) {
+      console.error(err)
+      alert(t(deliveryProtocolErrorKey(err, 'errors.updateProduction')))
+      return
+    }
+
+    closeModal()
+    await refreshHistory(jobId)
+  })
+}
+
+async function refreshHistory(jobId: string) {
+  const noticeId = `history-refresh:${jobId}`
+  if (await jobsStore.refreshHistory(jobId)) {
+    toast.dismiss(noticeId)
     return
-  historyDeleteSubmitting.value = true
-  try {
-    await jobsStore.deleteHistoryItem(historyDeleteModal.jobId, historyDeleteModal.historyId)
-    closeHistoryDeleteModal()
-  } catch (err) {
-    console.error(err)
-    alert(t(deliveryProtocolErrorKey(err, 'errors.updateProduction')))
-  } finally {
-    historyDeleteSubmitting.value = false
   }
+
+  toast.warning(t('jobs.history.refreshFailed'), {
+    id: noticeId,
+    closeButton: true,
+    duration: 15000,
+    action: {
+      label: t('protocols.refresh'),
+      onClick: (event) => {
+        event.preventDefault()
+        void withPending(historyPendingIds, jobId, () => refreshHistory(jobId))
+      },
+    },
+  })
 }
 
 const archiveModalTitle = computed(() =>
@@ -707,6 +750,26 @@ onUnmounted(() => {
 
 <template>
   <section class="dashboard">
+    <section v-if="unconfirmedDeliveries.length" class="card delivery-retries">
+      <strong>{{ t('jobs.unconfirmedDeliveries') }}</strong>
+      <ul>
+        <li v-for="request in unconfirmedDeliveries" :key="request.requestId">
+          <span>
+            {{ t('jobs.unconfirmedDelivery', { job: request.jobName, count: request.delta }) }}
+            · {{ format(request.requestedAt, 'd MMM HH:mm:ss') }}
+          </span>
+          <button
+            type="button"
+            class="btn btn-secondary btn-compact"
+            :disabled="deliveryPendingIds.has(request.jobId)"
+            @click="handleDeliveryRetry(request.jobId, request.requestId)"
+          >
+            {{ deliveryPendingIds.has(request.jobId) ? t('common.saving') : t('protocols.retry') }}
+          </button>
+        </li>
+      </ul>
+    </section>
+
     <!-- ── Archived jobs drawer ── -->
     <aside class="archived-column" :class="{ 'is-collapsed': archivedColumnCollapsed }">
       <div v-show="!archivedColumnCollapsed" class="drawer-panel">
@@ -1102,6 +1165,21 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+.delivery-retries ul {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+
+.delivery-retries li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 4px 0;
 }
 
 .state {
