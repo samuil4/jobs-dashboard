@@ -1,20 +1,18 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { readFile } from 'node:fs/promises'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { PDFDocument } from 'pdf-lib'
+import { PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib'
 import {
   generateProtocolPdf,
   type ProtocolPdfData,
 } from '../supabase/functions/delivery-protocol-pdf/pdf.ts'
+import { readProtocolPdfAssets } from './fixtures/delivery-protocol-assets.ts'
 
-const font = await readFile(
-  new URL('../supabase/functions/delivery-protocol-pdf/assets/DejaVuSans.ttf', import.meta.url),
-)
+const assets = await readProtocolPdfAssets()
 const protocol: ProtocolPdfData = {
   number: 'PPP-00000001',
   document_date: '2026-12-14',
@@ -47,14 +45,15 @@ async function extractedText(bytes: Uint8Array, mode = '-layout') {
 }
 
 test('PDF embeds Cyrillic, document details, quantities and signature fields without company branding', async () => {
-  const bytes = await generateProtocolPdf(protocol, font)
+  const bytes = await generateProtocolPdf(protocol, assets.fonts)
   const document = await PDFDocument.load(bytes)
   assert.equal(document.getPageCount(), 1)
   assert.equal(document.getTitle(), 'Приемо-предавателен протокол PPP-00000001')
   const text = await extractedText(bytes)
   {
     for (const value of [
-      'ПРИЕМО-ПРЕДАВАТЕЛЕН ПРОТОКОЛ',
+      'Приемо-предавателен',
+      'протокол',
       'PPP-00000001',
       '14.12.2026',
       'Алуминиев детайл',
@@ -87,7 +86,7 @@ test('multi-page tables retain the last row, wrap long PO/name values and aggreg
     purchase_order: 'PO-LAST',
     quantity: 4,
   })
-  const bytes = await generateProtocolPdf({ ...protocol, items }, font)
+  const bytes = await generateProtocolPdf({ ...protocol, items }, assets.fonts)
   const document = await PDFDocument.load(bytes)
   assert.ok(document.getPageCount() >= 5)
   const text = await extractedText(bytes)
@@ -111,7 +110,7 @@ test('configured company details and a PNG logo can be embedded', async () => {
         address: 'гр. София',
       },
     },
-    font,
+    assets.fonts,
     {
       bytes: Buffer.from(
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6Vn4AAAAASUVORK5CYII=',
@@ -137,7 +136,7 @@ test('continuation headers wrap a long client name within the printable page wid
   }))
   const bytes = await generateProtocolPdf(
     { ...protocol, client_name: 'Дълго име на клиентска фирма '.repeat(20), items },
-    font,
+    assets.fonts,
   )
   assert.ok((await PDFDocument.load(bytes)).getPageCount() > 1)
   const bbox = await extractedText(bytes, '-bbox')
@@ -153,11 +152,42 @@ test('continuation headers wrap a long client name within the printable page wid
 
 test('corrupt logo bytes do not prevent creating a delivery document', async (context) => {
   const warning = context.mock.method(console, 'warn', () => undefined)
-  const bytes = await generateProtocolPdf(protocol, font, {
+  const bytes = await generateProtocolPdf(protocol, assets.fonts, {
     bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
     type: 'png',
   })
   assert.equal((await PDFDocument.load(bytes)).getPageCount(), 1)
   assert.equal(warning.mock.callCount(), 1)
   assert.ok((await extractedText(bytes)).includes('Алуминиев детайл'))
+})
+
+test('the Experify protocol prints the supplied issuer, vector logo and engineering symbols', async () => {
+  const bytes = await generateProtocolPdf(
+    {
+      ...protocol,
+      company_snapshot: {
+        company_name: 'ЕКСПЕРИФАЙ ООД',
+        registration_number: '205334739',
+        vat_number: 'BG205334739',
+        legal_representative: 'Самуил Асенов Господинов',
+      },
+      items: [{ ...protocol.items[0]!, job_name: 'Пластина ⌖0.1 / ⌭0.05' }],
+    },
+    assets.fonts,
+    { type: 'pdf', bytes: assets.experifyLogo },
+  )
+  const pdf = await PDFDocument.load(bytes)
+  assert.equal(pdf.getPageCount(), 1)
+  const objects = pdf.getPage(0).node.Resources()?.lookupMaybe(PDFName.of('XObject'), PDFDict)
+  assert.equal(objects?.keys().length, 1)
+  const logo = objects!.lookup(objects!.keys()[0]!, PDFRawStream)
+  assert.equal(logo.dict.get(PDFName.of('Subtype')), PDFName.of('Form'))
+  const text = await extractedText(bytes)
+  for (const value of [
+    'ЕКСПЕРИФАЙ ООД',
+    'ЕИК: 205334739',
+    'ДДС: BG205334739',
+    'МОЛ: Самуил Асенов Господинов',
+    'Пластина ⌖0.1 / ⌭0.05',
+  ]) assert.ok(text.includes(value), value)
 })

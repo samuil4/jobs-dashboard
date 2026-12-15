@@ -1,5 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { generateProtocolPdf, validateProtocolFont, type ProtocolPdfData } from './pdf.ts'
+import {
+  EXPERIFY_LOGO_PATH,
+  generateProtocolPdf,
+  validateProtocolPdfAssets,
+  type ProtocolPdfAssets,
+  type ProtocolPdfData,
+  type ProtocolPdfLogo,
+} from './pdf.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -15,18 +22,41 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 interface HandlerOptions {
   admin: SupabaseClient
   createCaller: (authorization: string) => SupabaseClient
-  readFont: () => Promise<Uint8Array>
+  readAssets: () => Promise<ProtocolPdfAssets>
 }
 
-export function createProtocolPdfHandler({ admin, createCaller, readFont }: HandlerOptions) {
-  let fontBytes: Uint8Array | undefined
-  async function getFont() {
-    if (!fontBytes) {
-      const bytes = await readFont()
-      await validateProtocolFont(bytes)
-      fontBytes = bytes
+async function getLogo(
+  admin: SupabaseClient,
+  path: string | null | undefined,
+  assets: ProtocolPdfAssets,
+): Promise<ProtocolPdfLogo | undefined> {
+  if (!path) return
+  if (path === EXPERIFY_LOGO_PATH) return { bytes: assets.experifyLogo, type: 'pdf' }
+  try {
+    const { data: asset, error } = await admin.storage.from('delivery-protocol-assets').download(path)
+    if (error || !asset) throw error ?? new Error('Logo could not be loaded')
+    const bytes = new Uint8Array(await asset.arrayBuffer())
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+      return { bytes, type: 'png' }
     }
-    return fontBytes
+    if (bytes[0] === 0xff && bytes[1] === 0xd8) return { bytes, type: 'jpeg' }
+    throw new Error('Unsupported logo format')
+  } catch (error) {
+    console.warn('Protocol logo omitted:', path, error)
+  }
+}
+
+export function createProtocolPdfHandler({ admin, createCaller, readAssets }: HandlerOptions) {
+  let assetLoad: Promise<ProtocolPdfAssets> | undefined
+  function getAssets() {
+    assetLoad ??= readAssets().then(async (assets) => {
+      await validateProtocolPdfAssets(assets)
+      return assets
+    }).catch((error: unknown) => {
+      assetLoad = undefined
+      throw error
+    })
+    return assetLoad
   }
   return async (req: Request): Promise<Response> => {
     if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
@@ -57,8 +87,8 @@ export function createProtocolPdfHandler({ admin, createCaller, readFont }: Hand
           typeof body.prepared_by_name !== 'string'
         )
           return json('protocol_details_required')
-        // Check the deployed font before reserving a number or freezing a draft.
-        await getFont()
+        // Check the bundled fonts and logo before reserving a number.
+        await getAssets()
         const { data, error } = await caller.rpc('begin_delivery_protocol_issue', {
           p_protocol_id: protocol.id,
           p_prepared_by_name: body.prepared_by_name,
@@ -72,26 +102,10 @@ export function createProtocolPdfHandler({ admin, createCaller, readFont }: Hand
       let { data: file } = await bucket.download(path)
       if (!file && protocol.status === 'issued') return json('protocol_pdf_missing', 503)
       if (!file) {
-        const font = await getFont()
-        let logo: { bytes: Uint8Array; type: 'png' | 'jpeg' } | undefined
-        const logoPath = protocol.company_snapshot?.logo_path
-        if (logoPath) {
-          try {
-            const { data: asset, error } = await admin.storage
-              .from('delivery-protocol-assets')
-              .download(logoPath)
-            if (error || !asset) throw error ?? new Error('Logo could not be loaded')
-            const bytes = new Uint8Array(await asset.arrayBuffer())
-            if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
-              logo = { bytes, type: 'png' }
-            } else if (bytes[0] === 0xff && bytes[1] === 0xd8) {
-              logo = { bytes, type: 'jpeg' }
-            } else throw new Error('Unsupported logo format')
-          } catch (error) {
-            console.warn('Protocol logo omitted:', logoPath, error)
-          }
-        }
-        const bytes = await generateProtocolPdf(protocol as ProtocolPdfData, font, logo)
+        const assets = await getAssets()
+        const document = protocol as ProtocolPdfData
+        const logo = await getLogo(admin, document.company_snapshot?.logo_path, assets)
+        const bytes = await generateProtocolPdf(document, assets.fonts, logo)
         const { error: uploadError } = await bucket.upload(path, bytes, {
           contentType: 'application/pdf',
           upsert: false,

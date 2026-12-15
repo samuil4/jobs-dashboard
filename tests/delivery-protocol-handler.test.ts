@@ -1,18 +1,15 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createProtocolPdfHandler } from '../supabase/functions/delivery-protocol-pdf/handler.ts'
+import { EXPERIFY_LOGO_PATH, type ProtocolPdfAssets } from '../supabase/functions/delivery-protocol-pdf/pdf.ts'
+import { readProtocolPdfAssets } from './fixtures/delivery-protocol-assets.ts'
 
-const font = new Uint8Array(
-  await readFile(
-    new URL('../supabase/functions/delivery-protocol-pdf/assets/DejaVuSans.ttf', import.meta.url),
-  ),
-)
+const assets = await readProtocolPdfAssets()
 const id = '00000000-0000-4000-8000-000000000030'
 function fixture(
   options: {
-    readFont?: () => Promise<Uint8Array>
+    readAssets?: () => Promise<ProtocolPdfAssets>
     logoPath?: string
     logo?: Blob
     staff?: boolean
@@ -51,10 +48,13 @@ function fixture(
     },
     storage: {
       from: (bucket: string) => ({
-        download: async () =>
-          bucket === 'delivery-protocol-assets'
-            ? { data: options.logo, error: options.logo ? null : new Error('Logo not found') }
-            : { data: file, error: file ? null : new Error('Not found') },
+        download: async () => {
+          if (bucket === 'delivery-protocol-assets') {
+            calls.push('get_storage_logo')
+            return { data: options.logo, error: options.logo ? null : new Error('Logo not found') }
+          }
+          return { data: file, error: file ? null : new Error('Not found') }
+        },
         upload: async (_path: string, bytes: Uint8Array) => {
           if (file) return { error: { statusCode: '409' } }
           uploads++
@@ -67,7 +67,7 @@ function fixture(
   const handler = createProtocolPdfHandler({
     admin,
     createCaller: () => caller,
-    readFont: options.readFont ?? (async () => font),
+    readAssets: options.readAssets ?? (async () => assets),
   })
   const request = () =>
     handler(
@@ -89,9 +89,9 @@ test('a missing packaged font fails before freezing the draft or reserving a pro
   context.mock.method(console, 'error', () => undefined)
   let missing = true
   const setup = fixture({
-    readFont: async () => {
+    readAssets: async () => {
       if (missing) throw new Error('Missing static asset')
-      return font
+      return assets
     },
   })
   const response = await setup.request()
@@ -106,10 +106,20 @@ test('a missing packaged font fails before freezing the draft or reserving a pro
 
 test('an invalid packaged font also fails before a number is assigned', async (context) => {
   context.mock.method(console, 'error', () => undefined)
-  const setup = fixture({ readFont: async () => new Uint8Array([1, 2, 3]) })
+  const setup = fixture({
+    readAssets: async () => ({ ...assets, fonts: { ...assets.fonts, bold: new Uint8Array([1, 2, 3]) } }),
+  })
   assert.equal((await setup.request()).status, 500)
   assert.equal(setup.counts().numbers, 0)
   assert.equal(setup.protocol.status, 'draft')
+})
+
+test('the bundled Experify logo works without uploading a Storage asset', async () => {
+  const setup = fixture({ logoPath: EXPERIFY_LOGO_PATH })
+  const response = await setup.request()
+  assert.equal(response.status, 200)
+  assert.equal(setup.protocol.status, 'issued')
+  assert.ok(!setup.calls.includes('get_storage_logo'))
 })
 
 for (const variant of ['missing', 'unsupported', 'corrupt'] as const) {
@@ -148,9 +158,9 @@ test('a client cannot read or freeze a protocol or load its font', async () => {
   let read = false
   const setup = fixture({
     staff: false,
-    readFont: async () => {
+    readAssets: async () => {
       read = true
-      return font
+      return assets
     },
   })
   assert.equal((await setup.request()).status, 403)
