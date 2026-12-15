@@ -369,16 +369,16 @@ The page reads a rolling 25-month window (one extra month supplies the baseline 
 
 ### Delivery protocols
 
-Apply `supabase/migrations/0013_delivery_protocols.sql` and `0014_delivery_protocol_fixes.sql` in that order, then deploy:
+For a new installation, apply `supabase/migrations/0013_delivery_protocols.sql` and `0014_delivery_protocol_fixes.sql` in that order, then deploy:
 
 ```bash
 supabase functions deploy delivery-protocol-pdf
 supabase functions deploy manage-client-users
 ```
 
-The PDF function uses the standard `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` function environment variables. `supabase/config.toml` bundles the licensed DejaVu Sans font; keep the `assets` directory when deploying. The PDF generator follows the [PDF-LIB custom font API](https://pdf-lib.js.org/docs/api/classes/pdfdocument#embedfont) and [Supabase static file bundling configuration](https://supabase.com/docs/guides/local-development/cli/config#functions.function_name.static_files).
+The PDF function uses the standard `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` function environment variables. `supabase/config.toml` bundles the fonts and vector logo. Keep the `assets` directory when deploying. The PDF generator follows the [PDF-LIB custom font API](https://pdf-lib.js.org/docs/api/classes/pdfdocument#embedfont) and [Supabase static file bundling configuration](https://supabase.com/docs/guides/local-development/cli/config#functions.function_name.static_files).
 
-Release order is **database migrations → Edge Functions → frontend**. The frontend requires the new RPCs; it must not be released before the database. For an existing installation with `0013` already applied, apply only the new `0014` migration. It removes abandoned empty drafts and fixes the guards without recreating the protocol tables. Do not rerun `0013`.
+Apply the protocol schema and fixes before releasing the frontend. The frontend requires the RPCs from `0013`, and `0014` removes abandoned empty drafts. Apply migrations individually if the existing database was set up through the SQL editor.
 
 Before releasing the frontend, verify one issue/download in staging using the deployed function: check Cyrillic, the final table row and signatures, then retry downloading the same number from history. This verifies the actual function bundle and private Storage access; local tests alone do not prove a successful Supabase deployment. A missing or corrupt packaged font now fails before a draft is frozen or numbered.
 
@@ -389,9 +389,11 @@ Before releasing the frontend, verify one issue/download in staging using the de
 - History is staff-only, grouped by client, searchable by client/number/PO/job, and supports client/date filters, pagination and realtime updates. Refreshes keep the last successful table visible. Clients and anonymous share-link visitors cannot access protocol data or files.
 - Editing/deleting a delivery in a draft updates its totals and items in one transaction. Deleting its last item also removes the empty draft, releasing the client for deletion if no other protocols remain. Frozen/issued deliveries cannot be edited or deleted. Production cannot be reduced below delivered quantities. Existing quantity discrepancies do not block notes or archiving. Jobs referenced by protocols cannot be deleted or reassigned; archive them instead. Clients referenced by nonempty/frozen protocols cannot be deleted, including through their Auth account.
 
-Company data is intentionally blank initially; PDFs leave a supplier line for completion. To configure branding later, update the singleton `public.company_settings` row (`id = true`): `company_name`, `registration_number`, `vat_number`, `address`, `contact`. Upload a PNG/JPEG to the private `delivery-protocol-assets` bucket and put its object path in `logo_path`. Use a new object path for each logo revision. Each issue snapshots the current settings; changes apply to future documents.
+To activate the **Experify PDF design** where `0013` and `0014` are already applied, redeploy `delivery-protocol-pdf` first, then apply `supabase/migrations/0015_experify_protocol_branding.sql`. The migration configures the company name, EIK, VAT number, МОЛ, and versioned bundled logo. If `0015` is already applied, redeploy only the PDF function to update its layout or fonts. Existing issued PDFs are served from Storage as issued.
 
-Missing, unsupported or corrupt logos are logged and omitted so the document can still be issued. PDFs are intentionally always in Bulgarian, independently of the interface language. Company settings/upload UI remains deferred.
+The A4 layout includes separate supplier and client fields, repeating table headings, and space for both signatures. The vector logo is embedded from `experify-purple-v1.pdf`, generated from the supplied SVG kept alongside it. DejaVu Sans handles Cyrillic, and two subsets of [Noto Symbols](https://github.com/notofonts/symbols) support engineering symbols. PDFs are always in Bulgarian.
+
+To change future issuer details, update the singleton `public.company_settings` row (`id = true`). For a different logo, put a versioned PNG/JPEG in the private `delivery-protocol-assets` bucket and set `logo_path` to its object path. Unreadable uploaded logos are logged and omitted. Each issue snapshots its settings.
 
 Run the protocol checks with:
 
@@ -443,7 +445,7 @@ If the code is already pulled locally, the remaining setup to make the new clien
 8. Create at least one staff account in Supabase Auth.
 9. Sign in as staff and create client accounts from the new clients page instead of creating them manually in the Supabase Auth dashboard.
 10. Optionally apply `supabase/migrations/0012_delivery_stats_index.sql` to speed up the statistics page.
-11. Apply `supabase/migrations/0013_delivery_protocols.sql` and `0014_delivery_protocol_fixes.sql`, then deploy `delivery-protocol-pdf` and the updated `manage-client-users` before releasing the protocol frontend. If `0013` is already applied, apply only `0014`.
+11. Apply `supabase/migrations/0013_delivery_protocols.sql` and `0014_delivery_protocol_fixes.sql`, then deploy `delivery-protocol-pdf` and the updated `manage-client-users` before releasing the protocol frontend. Apply `0015_experify_protocol_branding.sql` after deploying the PDF function with the bundled Experify logo.
 
 Recommended manual verification after setup:
 

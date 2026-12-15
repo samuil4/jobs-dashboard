@@ -14,6 +14,7 @@ const job = '00000000-0000-4000-8000-000000000020'
 const otherJob = '00000000-0000-4000-8000-000000000021'
 const unassigned = '00000000-0000-4000-8000-000000000022'
 const sqlFile = (name: string) => readFile(new URL(name, import.meta.url), 'utf8')
+let seededCompanyName: string
 async function auth(user = staff, role = 'authenticated') {
   await db.query(
     "SELECT set_config('request.jwt.claim.sub', $1, false), set_config('request.jwt.claim.role', $2, false)",
@@ -40,7 +41,15 @@ async function freeze(id: string) {
       prepared_by_name: string
       status: string
       items: { quantity: number; job_name: string }[]
-      company_snapshot: { company_name: string }
+      company_snapshot: {
+        company_name: string
+        registration_number: string
+        vat_number: string
+        legal_representative: string
+        logo_path: string
+        address: string
+        contact: string
+      }
     }
   }>("SELECT public.begin_delivery_protocol_issue($1, 'Самуил', '2026-12-14') AS protocol", [id])
   return rows[0]!.protocol
@@ -57,6 +66,11 @@ before(async () => {
   await db.exec(await sqlFile('./fixtures/delivery-protocols-base.sql'))
   await db.exec(await sqlFile('../supabase/migrations/0013_delivery_protocols.sql'))
   await db.exec(await sqlFile('../supabase/migrations/0014_delivery_protocol_fixes.sql'))
+  await db.exec(await sqlFile('../supabase/migrations/0015_experify_protocol_branding.sql'))
+  const { rows } = await db.query<{ company_name: string }>(
+    'SELECT company_name FROM company_settings',
+  )
+  seededCompanyName = rows[0]!.company_name
 })
 beforeEach(async () => {
   await db.exec(
@@ -75,9 +89,8 @@ beforeEach(async () => {
     "INSERT INTO jobs (id, client_id, name, purchase_order) VALUES ($1, $2, 'Детайл А', 'PO-1'), ($3, $2, 'Детайл Б', 'PO-2'), ($4, NULL, 'Без клиент', NULL)",
     [job, client, otherJob, unassigned],
   )
-  await db.exec(
-    "INSERT INTO job_updates (job_id, delta) SELECT id, 100 FROM jobs; UPDATE company_settings SET company_name = '', logo_path = NULL;",
-  )
+  await db.exec('INSERT INTO job_updates (job_id, delta) SELECT id, 100 FROM jobs;')
+  await db.query('UPDATE company_settings SET company_name = $1', [seededCompanyName])
   await auth()
 })
 after(async () => {
@@ -251,6 +264,21 @@ test('names and company details are frozen while future drafts use current label
   const retry = await freeze(id)
   assert.equal(retry.items[0]!.job_name, 'Обновено име')
   assert.equal(retry.company_snapshot.company_name, 'Първа фирма')
+})
+
+test('new protocols capture Experify issuer details and the versioned bundled logo', async () => {
+  await deliver(2)
+  const frozen = await freeze(await draft())
+  assert.deepEqual(frozen.company_snapshot, {
+    company_name: 'ЕКСПЕРИФАЙ ООД',
+    registration_number: '205334739',
+    vat_number: 'BG205334739',
+    legal_representative: 'Самуил Асенов Господинов',
+    logo_path: 'bundled:experify-purple-v1',
+    address: '',
+    contact: '',
+  })
+  assert.equal(frozen.prepared_by_name, 'Самуил')
 })
 
 test('protocol references prevent deleting clients/jobs or moving documented jobs to another client', async () => {

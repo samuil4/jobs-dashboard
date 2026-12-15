@@ -36,15 +36,32 @@ export interface ProtocolPdfLogo {
   type: 'png' | 'jpeg' | 'pdf'
 }
 
+export async function readProtocolPdfAssets(
+  readAsset: (name: string) => Promise<Uint8Array>,
+): Promise<ProtocolPdfAssets> {
+  const [regular, bold, experifyLogo, ...symbols] = await Promise.all([
+    readAsset('DejaVuSans.ttf'),
+    readAsset('DejaVuSans-Bold.ttf'),
+    readAsset('experify-purple-v1.pdf'),
+    readAsset('ProtocolSymbols-Regular.ttf'),
+    readAsset('ProtocolTechnicalSymbols-Regular.ttf'),
+  ])
+  return { fonts: { regular, bold, symbols }, experifyLogo }
+}
+
 async function embedFonts(document: PDFDocument, sources: ProtocolPdfFonts) {
   document.registerFontkit(fontkit)
-  const [regular, bold, ...fallbacks] = await Promise.all(
-    [sources.regular, sources.bold, ...sources.symbols].map(async (source) => {
-      const font = await document.embedFont(source, { subset: true })
-      return { font, glyphs: new Set(font.getCharacterSet()) }
-    }),
-  )
-  return { regular: regular!, bold: bold!, fallbacks }
+  async function embed(source: Uint8Array, subset: boolean) {
+    const font = await document.embedFont(source, { subset })
+    return { font, glyphs: new Set(font.getCharacterSet()) }
+  }
+  const [regular, bold, fallbacks] = await Promise.all([
+    embed(sources.regular, true),
+    embed(sources.bold, true),
+    // These fonts are already trimmed. Subsetting again can drop the printed ⌖ glyph.
+    Promise.all(sources.symbols.map((source) => embed(source, false))),
+  ])
+  return { regular, bold, fallbacks }
 }
 
 export async function validateProtocolPdfAssets(assets: ProtocolPdfAssets): Promise<void> {
@@ -128,7 +145,12 @@ function protocolRows(items: ProtocolPdfData['items']) {
     const key = JSON.stringify([item.job_id, item.job_name, item.purchase_order])
     const row = rows.get(key)
     if (row) row.quantity += item.quantity
-    else rows.set(key, { name: item.job_name, po: item.purchase_order || '—', quantity: item.quantity })
+    else
+      rows.set(key, {
+        name: item.job_name,
+        po: item.purchase_order || '—',
+        quantity: item.quantity,
+      })
   }
   return [...rows.values()]
 }
@@ -143,18 +165,38 @@ export async function generateProtocolPdf(
   let page: PDFPage
   let top = 0
 
-  function draw(value: string, x: number, baseline: number, size: number, bold = false, color = ink) {
+  function draw(
+    value: string,
+    x: number,
+    baseline: number,
+    size: number,
+    bold = false,
+    color = ink,
+  ) {
     for (const run of text.runs(value, bold, size)) {
       page.drawText(run.value, { x, y: pageHeight - baseline, size, font: run.font, color })
       x += run.width
     }
   }
 
-  function drawRight(value: string, x: number, baseline: number, size: number, bold = false, color = ink) {
+  function drawRight(
+    value: string,
+    x: number,
+    baseline: number,
+    size: number,
+    bold = false,
+    color = ink,
+  ) {
     draw(value, x - text.measure(value, size, bold), baseline, size, bold, color)
   }
 
-  function box(x: number, at: number, length: number, height: number, color: ReturnType<typeof rgb>) {
+  function box(
+    x: number,
+    at: number,
+    length: number,
+    height: number,
+    color: ReturnType<typeof rgb>,
+  ) {
     page.drawRectangle({ x, y: pageHeight - at - height, width: length, height, color })
   }
 
@@ -202,7 +244,8 @@ export async function generateProtocolPdf(
           height: mark.height * scale,
         })
       } else {
-        const mark = logo.type === 'png' ? await pdf.embedPng(logo.bytes) : await pdf.embedJpg(logo.bytes)
+        const mark =
+          logo.type === 'png' ? await pdf.embedPng(logo.bytes) : await pdf.embedJpg(logo.bytes)
         const scale = Math.min(110 / mark.width, 76 / mark.height)
         page!.drawImage(mark, {
           x: right - mark.width * scale,
@@ -219,7 +262,14 @@ export async function generateProtocolPdf(
   draw('Приемо-предавателен', margin, 59, 27, true)
   draw('протокол', margin, 91, 27, true)
   draw(number, margin, 120, 11, true, brand)
-  draw(`Дата на съставяне: ${date}`, margin + text.measure(number, 11, true) + 22, 120, 10, false, muted)
+  draw(
+    `Дата на съставяне: ${date}`,
+    margin + text.measure(number, 11, true) + 22,
+    120,
+    10,
+    false,
+    muted,
+  )
   rule(margin, right, 138)
   top = 155
 
@@ -235,19 +285,34 @@ export async function generateProtocolPdf(
   const taxDetails = [
     company.registration_number && `ЕИК: ${company.registration_number}`,
     company.vat_number && `ДДС: ${company.vat_number}`,
-  ].filter(Boolean).join(' · ')
+  ]
+    .filter(Boolean)
+    .join(' · ')
   const supplierLines = [
-    ...text.wrap(company.company_name || '____________________', supplierWidth - 2 * cardPad, 11, true)
+    ...text
+      .wrap(company.company_name || '____________________', supplierWidth - 2 * cardPad, 11, true)
       .map((value) => ({ value, bold: true })),
-    ...[taxDetails, company.legal_representative && `МОЛ: ${company.legal_representative}`, company.address, company.contact]
+    ...[
+      taxDetails,
+      company.legal_representative && `МОЛ: ${company.legal_representative}`,
+      company.address,
+      company.contact,
+    ]
       .filter((value): value is string => Boolean(value))
       .flatMap((value) => text.wrap(value, supplierWidth - 2 * cardPad, 9.5))
       .map((value) => ({ value, bold: false })),
   ]
-  const clientLines = text.wrap(protocol.client_name, clientWidth - 2 * cardPad, 11, true)
+  const clientLines = text
+    .wrap(protocol.client_name, clientWidth - 2 * cardPad, 11, true)
     .map((value) => ({ value, bold: true }))
 
-  function drawParty(title: string, x: number, length: number, height: number, lines: typeof supplierLines) {
+  function drawParty(
+    title: string,
+    x: number,
+    length: number,
+    height: number,
+    lines: typeof supplierLines,
+  ) {
     box(x, top, length, height, alternate)
     draw(title, x + cardPad, top + 20, 8.5, true, brand)
     for (const [i, entry] of lines.entries()) {
@@ -256,25 +321,46 @@ export async function generateProtocolPdf(
   }
 
   const partyLineCount = Math.max(supplierLines.length, clientLines.length)
-  for (let offset = 0; offset < partyLineCount;) {
+  for (let offset = 0; offset < partyLineCount; ) {
     const capacity = Math.floor(
-      (bottom - top - partyHeadingHeight - partyGap - tableHeaderHeight - 2 * rowPad - rowLeading) / partyLeading,
+      (bottom - top - partyHeadingHeight - partyGap - tableHeaderHeight - 2 * rowPad - rowLeading) /
+        partyLeading,
     )
     const count = Math.min(capacity, partyLineCount - offset)
     const height = partyHeadingHeight + count * partyLeading
-    drawParty('ДОСТАВЧИК', margin, supplierWidth, height, supplierLines.slice(offset, offset + count))
-    drawParty('КЛИЕНТ', margin + supplierWidth + gutter, clientWidth, height, clientLines.slice(offset, offset + count))
+    drawParty(
+      'ДОСТАВЧИК',
+      margin,
+      supplierWidth,
+      height,
+      supplierLines.slice(offset, offset + count),
+    )
+    drawParty(
+      'КЛИЕНТ',
+      margin + supplierWidth + gutter,
+      clientWidth,
+      height,
+      clientLines.slice(offset, offset + count),
+    )
     top += height + partyGap
     offset += count
     if (offset < partyLineCount) addContinuation()
   }
 
   const rows = protocolRows(protocol.items)
-  const indexWidth = Math.max(34, Math.ceil(text.measure(String(rows.length), rowSize)) + 2 * rowPad)
+  const indexWidth = Math.max(
+    34,
+    Math.ceil(text.measure(String(rows.length), rowSize)) + 2 * rowPad,
+  )
   const poWidth = 96
   const quantityWidth = 100
   const columns = [indexWidth, poWidth, width - indexWidth - poWidth - quantityWidth, quantityWidth]
-  const cellsAt = [margin, margin + indexWidth, margin + indexWidth + poWidth, right - quantityWidth]
+  const cellsAt = [
+    margin,
+    margin + indexWidth,
+    margin + indexWidth + poWidth,
+    right - quantityWidth,
+  ]
 
   function drawTableHeader() {
     box(margin, top, width, tableHeaderHeight, tint)
@@ -290,7 +376,11 @@ export async function generateProtocolPdf(
     drawTableHeader()
   }
 
-  const preparer = text.wrap(protocol.prepared_by_name || '____________________', (width - 30) / 2, 10)
+  const preparer = text.wrap(
+    protocol.prepared_by_name || '____________________',
+    (width - 30) / 2,
+    10,
+  )
   const signatureGap = 30
   const signatureWidth = (width - signatureGap) / 2
   const signatureHeight = 108 + preparer.length * rowLeading
@@ -307,7 +397,8 @@ export async function generateProtocolPdf(
     const count = Math.max(...cells.map((cell) => cell.length))
     const rowHeight = count * rowLeading + 2 * rowPad
     const lastRow = index === rows.length - 1
-    const reserved = lastRow && freshTableTop + rowHeight + signatureHeight <= bottom ? signatureHeight : 0
+    const reserved =
+      lastRow && freshTableTop + rowHeight + signatureHeight <= bottom ? signatureHeight : 0
     if (count <= freshRowCapacity && top + rowHeight + reserved > bottom) addTablePage()
 
     let offset = 0
@@ -333,7 +424,7 @@ export async function generateProtocolPdf(
   if (top + signatureHeight > bottom) addContinuation()
   top += 11
   box(margin, top, width, 34, tint)
-  draw(`Общо: ${total} бр.`, right - 16 - text.measure(`Общо: ${total} бр.`, 12, true), top + 22, 12, true, brand)
+  drawRight(`Общо: ${total} бр.`, right - 16, top + 22, 12, true, brand)
   top += 61
   const collectorX = margin + signatureWidth + signatureGap
   draw('Изготвил:', margin, top, 10, true)

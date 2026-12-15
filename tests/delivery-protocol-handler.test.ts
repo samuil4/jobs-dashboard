@@ -2,10 +2,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createProtocolPdfHandler } from '../supabase/functions/delivery-protocol-pdf/handler.ts'
-import { EXPERIFY_LOGO_PATH, type ProtocolPdfAssets } from '../supabase/functions/delivery-protocol-pdf/pdf.ts'
-import { readProtocolPdfAssets } from './fixtures/delivery-protocol-assets.ts'
+import {
+  EXPERIFY_LOGO_PATH,
+  type ProtocolPdfAssets,
+} from '../supabase/functions/delivery-protocol-pdf/pdf.ts'
+import { readFixturePdfAssets } from './fixtures/delivery-protocol-assets.ts'
 
-const assets = await readProtocolPdfAssets()
+const assets = await readFixturePdfAssets()
 const id = '00000000-0000-4000-8000-000000000030'
 function fixture(
   options: {
@@ -13,19 +16,20 @@ function fixture(
     logoPath?: string
     logo?: Blob
     staff?: boolean
+    storedPdf?: Blob
   } = {},
 ) {
   const protocol = {
     id,
-    number: null as string | null,
-    status: 'draft',
+    number: options.storedPdf ? 'PPP-00000001' : (null as string | null),
+    status: options.storedPdf ? 'issued' : 'draft',
     document_date: '2026-12-14',
     client_name: 'Клиент',
     prepared_by_name: 'Самуил',
     company_snapshot: { logo_path: options.logoPath },
     items: [{ job_id: 'job-1', job_name: 'Детайл', quantity: 5, purchase_order: 'PO-1' }],
   }
-  let file: Blob | undefined
+  let file = options.storedPdf
   let numbers = 0
   let uploads = 0
   const calls: string[] = []
@@ -69,13 +73,13 @@ function fixture(
     createCaller: () => caller,
     readAssets: options.readAssets ?? (async () => assets),
   })
-  const request = () =>
+  const request = (action: 'issue' | 'download' = 'issue') =>
     handler(
       new Request('https://local.test/delivery-protocol-pdf', {
         method: 'POST',
         headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          action: 'issue',
+          action,
           protocol_id: id,
           prepared_by_name: 'Самуил',
           document_date: '2026-12-14',
@@ -107,7 +111,10 @@ test('a missing packaged font fails before freezing the draft or reserving a pro
 test('an invalid packaged font also fails before a number is assigned', async (context) => {
   context.mock.method(console, 'error', () => undefined)
   const setup = fixture({
-    readAssets: async () => ({ ...assets, fonts: { ...assets.fonts, bold: new Uint8Array([1, 2, 3]) } }),
+    readAssets: async () => ({
+      ...assets,
+      fonts: { ...assets.fonts, bold: new Uint8Array([1, 2, 3]) },
+    }),
   })
   assert.equal((await setup.request()).status, 500)
   assert.equal(setup.counts().numbers, 0)
@@ -120,6 +127,20 @@ test('the bundled Experify logo works without uploading a Storage asset', async 
   assert.equal(response.status, 200)
   assert.equal(setup.protocol.status, 'issued')
   assert.ok(!setup.calls.includes('get_storage_logo'))
+})
+
+test('a PDF issued before the redesign is returned from Storage without rendering again', async () => {
+  const storedPdf = new Blob(['%PDF-1.7 old document'], { type: 'application/pdf' })
+  const setup = fixture({
+    storedPdf,
+    readAssets: async () => {
+      throw new Error('Already issued PDFs need no rendering assets')
+    },
+  })
+  const response = await setup.request('download')
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.arrayBuffer(), await storedPdf.arrayBuffer())
+  assert.deepEqual(setup.counts(), { numbers: 0, uploads: 0 })
 })
 
 for (const variant of ['missing', 'unsupported', 'corrupt'] as const) {

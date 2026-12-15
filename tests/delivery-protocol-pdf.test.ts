@@ -10,9 +10,9 @@ import {
   generateProtocolPdf,
   type ProtocolPdfData,
 } from '../supabase/functions/delivery-protocol-pdf/pdf.ts'
-import { readProtocolPdfAssets } from './fixtures/delivery-protocol-assets.ts'
+import { readFixturePdfAssets } from './fixtures/delivery-protocol-assets.ts'
 
-const assets = await readProtocolPdfAssets()
+const assets = await readFixturePdfAssets()
 const protocol: ProtocolPdfData = {
   number: 'PPP-00000001',
   document_date: '2026-12-14',
@@ -189,5 +189,6 @@ test('the Experify protocol prints the supplied issuer, vector logo and engineer
     'ДДС: BG205334739',
     'МОЛ: Самуил Асенов Господинов',
     'Пластина ⌖0.1 / ⌭0.05',
-  ]) assert.ok(text.includes(value), value)
+  ])
+    assert.ok(text.includes(value), value)
 })

@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import { createProtocolPdfHandler } from './handler.ts'
+import { readProtocolPdfAssets } from './pdf.ts'
 
 const url = Deno.env.get('SUPABASE_URL')!
 const admin = createClient(url, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, {
@@ -15,15 +16,6 @@ Deno.serve(
         auth: { persistSession: false },
         global: { headers: { Authorization: authorization } },
       }),
-    readAssets: async () => {
-      const [regular, bold, experifyLogo, ...symbols] = await Promise.all([
-        readAsset('DejaVuSans.ttf'),
-        readAsset('DejaVuSans-Bold.ttf'),
-        readAsset('experify-purple-v1.pdf'),
-        readAsset('NotoSansSymbols-Regular.ttf'),
-        readAsset('NotoSansSymbols2-Regular.ttf'),
-      ])
-      return { fonts: { regular, bold, symbols }, experifyLogo }
-    },
+    readAssets: () => readProtocolPdfAssets(readAsset),
   }),
 )

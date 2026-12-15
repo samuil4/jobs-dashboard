@@ -33,7 +33,9 @@ async function getLogo(
   if (!path) return
   if (path === EXPERIFY_LOGO_PATH) return { bytes: assets.experifyLogo, type: 'pdf' }
   try {
-    const { data: asset, error } = await admin.storage.from('delivery-protocol-assets').download(path)
+    const { data: asset, error } = await admin.storage
+      .from('delivery-protocol-assets')
+      .download(path)
     if (error || !asset) throw error ?? new Error('Logo could not be loaded')
     const bytes = new Uint8Array(await asset.arrayBuffer())
     if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
@@ -49,13 +51,15 @@ async function getLogo(
 export function createProtocolPdfHandler({ admin, createCaller, readAssets }: HandlerOptions) {
   let assetLoad: Promise<ProtocolPdfAssets> | undefined
   function getAssets() {
-    assetLoad ??= readAssets().then(async (assets) => {
-      await validateProtocolPdfAssets(assets)
-      return assets
-    }).catch((error: unknown) => {
-      assetLoad = undefined
-      throw error
-    })
+    assetLoad ??= readAssets()
+      .then(async (assets) => {
+        await validateProtocolPdfAssets(assets)
+        return assets
+      })
+      .catch((error: unknown) => {
+        assetLoad = undefined
+        throw error
+      })
     return assetLoad
   }
   return async (req: Request): Promise<Response> => {
